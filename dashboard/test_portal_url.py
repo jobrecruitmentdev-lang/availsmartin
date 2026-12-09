@@ -1,8 +1,12 @@
 from io import StringIO
+from pathlib import Path
+import re
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.http import HttpResponse
+from django.template.loader import get_template
 from django.test import Client, RequestFactory, TestCase
 from django.urls import clear_url_caches, reverse
 
@@ -222,3 +226,18 @@ class DynamicAdminPortalURLTests(TestCase):
 
         with self.assertRaises(CommandError):
             call_command('admin_url', set='static', stdout=StringIO())
+
+    def test_all_dashboard_templates_compile_without_multiline_tags(self):
+        dashboard_tpl_dir = Path(settings.BASE_DIR) / 'templates' / 'dashboard'
+        multiline_tag_re = re.compile(r'\{[%\{][^%\}]*\n[^%\}]*[%\}]\}')
+
+        for tpl_path in sorted(dashboard_tpl_dir.rglob('*.html')):
+            rel_name = tpl_path.relative_to(Path(settings.BASE_DIR) / 'templates').as_posix()
+            content = tpl_path.read_text(encoding='utf-8')
+            match = multiline_tag_re.search(content)
+            self.assertIsNone(
+                match,
+                f"Multiline Django tag found in {rel_name}: {match.group(0) if match else ''!r}",
+            )
+            compiled = get_template(rel_name)
+            self.assertIsNotNone(compiled)
