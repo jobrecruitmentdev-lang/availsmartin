@@ -178,6 +178,7 @@ def admin_dashboard(request):
         'chart_labels_json': json.dumps(chart_labels),
         'chart_sales_json': json.dumps(chart_sales),
         'chart_orders_json': json.dumps(chart_order_counts),
+        'active_admin_slug': getattr(request, 'admin_portal_slug', None) or get_active_admin_slug(),
         'active_menu': 'dashboard',
     }
     return render(request, 'dashboard/dashboard.html', context)
@@ -981,7 +982,7 @@ def portal_settings_view(request):
     active_slug = config.admin_slug
 
     if request.method == 'POST':
-        form = PortalSettingsForm(request.POST, user=request.user, current_slug=active_slug)
+        form = PortalSettingsForm(request.POST, current_slug=active_slug)
         if form.is_valid():
             old_cookie_path = getattr(request, '_session_cookie_path', f'/{active_slug}/')
             try:
@@ -1009,7 +1010,7 @@ def portal_settings_view(request):
                 )
                 return redirect('dashboard:portal_settings')
     else:
-        form = PortalSettingsForm(user=request.user, current_slug=active_slug)
+        form = PortalSettingsForm(current_slug=active_slug)
 
     history = AdminPortalSlugHistory.objects.select_related('changed_by')[:15]
     portal_base_url = f"{request.scheme}://{request.get_host()}/{active_slug}/"

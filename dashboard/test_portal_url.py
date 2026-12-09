@@ -1,5 +1,4 @@
 from io import StringIO
-from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -66,6 +65,19 @@ class DynamicAdminPortalURLTests(TestCase):
         self.assertNotIn('/benzo/', robots_text)
         self.assertNotIn('/access/', robots_text)
 
+    def test_portal_settings_page_has_no_password_inputs_and_shows_dashboard_quick_link(self):
+        self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
+
+        dash_res = self.client.get('/benzo/')
+        self.assertEqual(dash_res.status_code, 200)
+        self.assertContains(dash_res, 'Change Admin URL')
+        self.assertContains(dash_res, '/benzo/portal-settings/')
+
+        settings_res = self.client.get('/benzo/portal-settings/')
+        self.assertEqual(settings_res.status_code, 200)
+        self.assertNotContains(settings_res, 'type="password"')
+        self.assertContains(settings_res, 'Save &amp; Switch Admin URL')
+
     def test_switch_url_to_access_disables_old_benzo_immediately(self):
         login_res = self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
         self.assertRedirects(login_res, '/benzo/')
@@ -73,7 +85,6 @@ class DynamicAdminPortalURLTests(TestCase):
         # Change URL from /benzo/ -> /access/ (testing normalization of '/Access/')
         post_res = self.client.post('/benzo/portal-settings/', {
             'admin_slug': '/Access/',
-            'confirm_password': self.password,
         })
         self.assertEqual(post_res.status_code, 302)
         self.assertEqual(post_res['Location'], '/access/portal-settings/')
@@ -126,13 +137,24 @@ class DynamicAdminPortalURLTests(TestCase):
         self.assertNotIn('/access/', robots_text)
         self.assertNotIn('/benzo/', robots_text)
 
+    def test_full_url_paste_on_same_domain_extracts_slug_and_switches(self):
+        self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
+
+        post_res = self.client.post('/benzo/portal-settings/', {
+            'admin_slug': 'https://availsmart.in/vault24/',
+        })
+        self.assertEqual(post_res.status_code, 302)
+        self.assertEqual(post_res['Location'], '/vault24/portal-settings/')
+        self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'vault24')
+        self.assertEqual(self.client.get('/benzo/').status_code, 404)
+        self.assertEqual(self.client.get('/vault24/').status_code, 200)
+
     def test_multi_worker_stale_root_urlconf_still_routes_via_middleware(self):
         """
         Simulate another Gunicorn worker whose ROOT_URLCONF was booted on 'benzo'
         and never received an in-process save signal when Worker 1 updated DB to 'access'.
         """
         AdminPortalConfig.objects.filter(pk=1).update(admin_slug='access', previous_slug='benzo')
-        # Deliberately keep ROOT_URLCONF stale on 'benzo' and clear local URLCONF cache
         sync_root_urlconf('benzo')
         with _URLCONF_LOCK:
             _URLCONF_CACHE.clear()
@@ -157,30 +179,19 @@ class DynamicAdminPortalURLTests(TestCase):
         self.assertEqual(mw._get_cookie_config(req_admin), ('benzo_admin_session', '/access/'))
         self.assertEqual(mw._get_cookie_config(req_store), ('avail_smart_session', '/'))
 
-    def test_validation_rejects_reserved_invalid_and_wrong_password(self):
+    def test_validation_rejects_reserved_invalid_and_external_urls(self):
         self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
 
         bad_slugs = [
-            '', 'ab', 'a/b', 'https://availsmart.in/access', 'bad slug', '-bad', 'bad-',
+            '', 'ab', 'a/b', 'https://evil.com/access', 'https://availsmart.in/access?x=1',
+            'access#top', 'bad slug', '-bad', 'bad-', 'benzo@avails.com',
             'benzo', 'cart', 'accounts', 'static', 'media', 'catalog', 'orders',
             'checkout', 'django-admin', 'admin', 'healthz', 'robots.txt', 'sitemap.xml',
         ]
         for bad in bad_slugs:
-            res = self.client.post('/benzo/portal-settings/', {
-                'admin_slug': bad,
-                'confirm_password': self.password,
-            })
+            res = self.client.post('/benzo/portal-settings/', {'admin_slug': bad})
             self.assertEqual(res.status_code, 200, f"Slug {bad!r} should fail validation")
             self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
-
-        # Wrong password must fail
-        wrong_pw_res = self.client.post('/benzo/portal-settings/', {
-            'admin_slug': 'access',
-            'confirm_password': 'WrongPassword!',
-        })
-        self.assertEqual(wrong_pw_res.status_code, 200)
-        self.assertContains(wrong_pw_res, 'Incorrect administrator password')
-        self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
 
     def test_non_superuser_staff_cannot_access_or_change_portal_url(self):
         staff_client = Client()
@@ -193,10 +204,7 @@ class DynamicAdminPortalURLTests(TestCase):
         get_res = staff_client.get('/benzo/portal-settings/')
         self.assertRedirects(get_res, '/benzo/')
 
-        post_res = staff_client.post('/benzo/portal-settings/', {
-            'admin_slug': 'hacked',
-            'confirm_password': self.password,
-        })
+        post_res = staff_client.post('/benzo/portal-settings/', {'admin_slug': 'hacked'})
         self.assertRedirects(post_res, '/benzo/')
         self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
 

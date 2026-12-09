@@ -151,6 +151,26 @@
         </a>
     </div>
 
+    {% if request.user.is_superuser %}
+    <!-- Portal Entry Path Quick Bar -->
+    <div class="bg-white rounded-2xl border border-emerald-border/60 shadow-soft px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3 text-xs">
+            <span class="w-8 h-8 rounded-xl bg-mint-tint border border-emerald-border/60 text-emerald flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+            </span>
+            <div>
+                <span class="text-textMuted font-medium">Active Admin Portal URL:</span>
+                <code class="ml-1 font-mono font-bold text-emerald-dark bg-page px-2 py-0.5 rounded border border-emerald-border/50">/{{ active_admin_slug }}/</code>
+            </div>
+        </div>
+        <a href="{% url 'dashboard:portal_settings' %}"
+            class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-mint-tint hover:bg-mint-soft text-emerald-dark text-xs font-bold border border-emerald-border transition shrink-0">
+            <span>Change Admin URL</span>
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+        </a>
+    </div>
+    {% endif %}
+
     <!-- Main Grid: Recent Orders & Low Stock Alerts -->
     <div class="grid grid-cols-1 xl:grid-cols-3 gap-8">
         

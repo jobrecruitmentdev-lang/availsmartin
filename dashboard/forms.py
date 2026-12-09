@@ -24,27 +24,21 @@ class CategoryForm(forms.ModelForm):
 
 class PortalSettingsForm(forms.Form):
     admin_slug = forms.CharField(
-        max_length=64,
-        label="New Admin Portal URL Segment",
+        max_length=128,
+        label="Admin Portal URL",
         widget=forms.TextInput(attrs={
             'class': INPUT_CLASSES + ' font-mono lowercase',
-            'placeholder': 'e.g. access',
+            'placeholder': 'access',
             'autocomplete': 'off',
+            'autocapitalize': 'none',
             'spellcheck': 'false',
-        }),
-    )
-    confirm_password = forms.CharField(
-        label="Confirm Super Administrator Password",
-        widget=forms.PasswordInput(attrs={
-            'class': INPUT_CLASSES,
-            'placeholder': 'Enter your current admin password to authorize',
-            'autocomplete': 'current-password',
+            'data-1p-ignore': 'true',
+            'data-lpignore': 'true',
         }),
     )
 
-    def __init__(self, *args, user=None, current_slug='', **kwargs):
+    def __init__(self, *args, current_slug='', **kwargs):
         super().__init__(*args, **kwargs)
-        self.user = user
         self.current_slug = current_slug
 
     def clean_admin_slug(self):
@@ -52,12 +46,6 @@ class PortalSettingsForm(forms.Form):
         if self.current_slug and cleaned == self.current_slug:
             raise forms.ValidationError(f"/{cleaned}/ is already the active admin portal URL.")
         return cleaned
-
-    def clean_confirm_password(self):
-        password = self.cleaned_data.get('confirm_password', '')
-        if not self.user or not self.user.check_password(password):
-            raise forms.ValidationError("Incorrect administrator password. URL change cancelled.")
-        return password
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -146,27 +134,21 @@ class BannerForm(forms.ModelForm):
 
 class PortalSettingsForm(forms.Form):
     admin_slug = forms.CharField(
-        max_length=64,
-        label="New Admin Portal URL Segment",
+        max_length=128,
+        label="Admin Portal URL",
         widget=forms.TextInput(attrs={
             'class': INPUT_CLASSES + ' font-mono lowercase',
-            'placeholder': 'e.g. access',
+            'placeholder': 'access',
             'autocomplete': 'off',
+            'autocapitalize': 'none',
             'spellcheck': 'false',
-        }),
-    )
-    confirm_password = forms.CharField(
-        label="Confirm Super Administrator Password",
-        widget=forms.PasswordInput(attrs={
-            'class': INPUT_CLASSES,
-            'placeholder': 'Enter your current admin password to authorize',
-            'autocomplete': 'current-password',
+            'data-1p-ignore': 'true',
+            'data-lpignore': 'true',
         }),
     )
 
-    def __init__(self, *args, user=None, current_slug='', **kwargs):
+    def __init__(self, *args, current_slug='', **kwargs):
         super().__init__(*args, **kwargs)
-        self.user = user
         self.current_slug = current_slug
 
     def clean_admin_slug(self):
@@ -174,9 +156,3 @@ class PortalSettingsForm(forms.Form):
         if self.current_slug and cleaned == self.current_slug:
             raise forms.ValidationError(f"/{cleaned}/ is already the active admin portal URL.")
         return cleaned
-
-    def clean_confirm_password(self):
-        password = self.cleaned_data.get('confirm_password', '')
-        if not self.user or not self.user.check_password(password):
-            raise forms.ValidationError("Incorrect administrator password. URL change cancelled.")
-        return password

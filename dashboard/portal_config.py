@@ -1,5 +1,6 @@
 import logging
 import re
+from urllib.parse import urlparse
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -54,8 +55,17 @@ def normalize_and_validate_admin_slug(raw_slug):
         raise ValidationError("Please enter a URL slug.")
 
     raw_text = str(raw_slug).strip()
+    if '?' in raw_text or '#' in raw_text:
+        raise ValidationError("Do not include query parameters (?) or hash fragments (#).")
+
     if '://' in raw_text:
-        raise ValidationError("Enter only the URL segment (e.g. access), not a full URL.")
+        parsed = urlparse(raw_text)
+        allowed_hosts = {h.lower() for h in getattr(settings, 'ALLOWED_HOSTS', []) if h and h != '*'}
+        allowed_hosts.update({'availsmart.in', 'www.availsmart.in', '127.0.0.1', 'localhost'})
+        hostname = (parsed.hostname or '').lower()
+        if not hostname or hostname not in allowed_hosts:
+            raise ValidationError("Enter a URL slug (e.g. access) or a URL on this domain.")
+        raw_text = parsed.path or ''
 
     cleaned = raw_text.strip('/').lower()
     if not cleaned:
