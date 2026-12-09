@@ -1,0 +1,216 @@
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.http import HttpResponse
+from django.test import Client, RequestFactory, TestCase
+from django.urls import clear_url_caches, reverse
+
+from accounts.models import User
+from availsmart.middleware import DualSessionMiddleware, is_admin_portal_path
+from availsmart.urlconf_loader import _URLCONF_CACHE, _URLCONF_LOCK, sync_root_urlconf
+from dashboard.models import AdminPortalConfig, AdminPortalSlugHistory
+
+
+class DynamicAdminPortalURLTests(TestCase):
+    def setUp(self):
+        self.password = 'SuperAdmin@123'
+        self.superuser = User.objects.create_superuser(
+            email='super@availsmart.in',
+            name='Super Admin',
+            password=self.password,
+        )
+        self.staff_user = User.objects.create_user(
+            email='staff@availsmart.in',
+            name='Staff Only',
+            password=self.password,
+            is_staff=True,
+            is_superuser=False,
+        )
+        self.customer = User.objects.create_user(
+            email='buyer@availsmart.in',
+            name='Normal Buyer',
+            password=self.password,
+        )
+        AdminPortalConfig.objects.update_or_create(
+            pk=1,
+            defaults={'admin_slug': 'benzo', 'previous_slug': ''},
+        )
+        sync_root_urlconf('benzo')
+
+    def tearDown(self):
+        AdminPortalConfig.objects.update_or_create(
+            pk=1,
+            defaults={'admin_slug': 'benzo', 'previous_slug': ''},
+        )
+        sync_root_urlconf('benzo')
+        super().tearDown()
+
+    def _login_portal(self, client, slug, email, password, next_path=''):
+        url = f'/{slug}/login/'
+        if next_path:
+            url = f'{url}?next={next_path}'
+        return client.post(url, {'email': email, 'password': password})
+
+    def test_default_portal_url_serves_benzo_and_404s_access(self):
+        resp_benzo = self.client.get('/benzo/')
+        self.assertRedirects(resp_benzo, '/benzo/login/?next=/benzo/')
+
+        resp_access = self.client.get('/access/')
+        self.assertEqual(resp_access.status_code, 404)
+
+        robots_resp = self.client.get('/robots.txt')
+        self.assertEqual(robots_resp.status_code, 200)
+        robots_text = robots_resp.content.decode()
+        self.assertNotIn('/benzo/', robots_text)
+        self.assertNotIn('/access/', robots_text)
+
+    def test_switch_url_to_access_disables_old_benzo_immediately(self):
+        login_res = self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
+        self.assertRedirects(login_res, '/benzo/')
+
+        # Change URL from /benzo/ -> /access/ (testing normalization of '/Access/')
+        post_res = self.client.post('/benzo/portal-settings/', {
+            'admin_slug': '/Access/',
+            'confirm_password': self.password,
+        })
+        self.assertEqual(post_res.status_code, 302)
+        self.assertEqual(post_res['Location'], '/access/portal-settings/')
+
+        # Old path cookie must be deleted and new path cookie must be scoped to /access/
+        cookie = post_res.cookies.get('benzo_admin_session')
+        self.assertIsNotNone(cookie)
+        self.assertEqual(cookie['path'], '/access/')
+
+        # Follow to new URL seamlessly while remaining authenticated
+        new_settings_res = self.client.get('/access/portal-settings/')
+        self.assertEqual(new_settings_res.status_code, 200)
+        self.assertEqual(new_settings_res['X-Robots-Tag'], 'noindex, nofollow, noarchive')
+        self.assertContains(new_settings_res, '/access/')
+        self.assertContains(new_settings_res, 'href="/access/products/"')
+
+        # DB & Audit log updated
+        config = AdminPortalConfig.objects.get(pk=1)
+        self.assertEqual(config.admin_slug, 'access')
+        self.assertEqual(config.previous_slug, 'benzo')
+        history = AdminPortalSlugHistory.objects.first()
+        self.assertIsNotNone(history)
+        self.assertEqual(history.old_slug, 'benzo')
+        self.assertEqual(history.new_slug, 'access')
+        self.assertEqual(history.changed_by, self.superuser)
+
+        # Old URL and all its subpaths (with and without trailing slash) must return 404
+        for obsolete_path in ['/benzo/', '/benzo', '/benzo/login/', '/benzo/products/', '/benzo/portal-settings/']:
+            old_res = self.client.get(obsolete_path)
+            self.assertEqual(old_res.status_code, 404, f"Expected 404 for {obsolete_path}")
+
+        # New URLs work and reverse() resolves to /access/
+        self.assertEqual(reverse('dashboard:index'), '/access/')
+        self.assertEqual(self.client.get('/access/').status_code, 200)
+        self.assertEqual(self.client.get('/access/products/').status_code, 200)
+
+        # Unauthenticated client visiting new protected route redirects dynamically to /access/login/
+        anon_client = Client()
+        unauth_res = anon_client.get('/access/products/')
+        self.assertRedirects(unauth_res, '/access/login/?next=/access/products/')
+
+        # Logging in with ?next=/access/products/ redirects back to /access/products/
+        anon_login = self._login_portal(
+            anon_client, 'access', self.superuser.email, self.password, next_path='/access/products/'
+        )
+        self.assertRedirects(anon_login, '/access/products/')
+
+        # robots.txt must still not leak the new secret slug
+        robots_text = anon_client.get('/robots.txt').content.decode()
+        self.assertNotIn('/access/', robots_text)
+        self.assertNotIn('/benzo/', robots_text)
+
+    def test_multi_worker_stale_root_urlconf_still_routes_via_middleware(self):
+        """
+        Simulate another Gunicorn worker whose ROOT_URLCONF was booted on 'benzo'
+        and never received an in-process save signal when Worker 1 updated DB to 'access'.
+        """
+        AdminPortalConfig.objects.filter(pk=1).update(admin_slug='access', previous_slug='benzo')
+        # Deliberately keep ROOT_URLCONF stale on 'benzo' and clear local URLCONF cache
+        sync_root_urlconf('benzo')
+        with _URLCONF_LOCK:
+            _URLCONF_CACHE.clear()
+        clear_url_caches()
+
+        guest = Client()
+        self.assertEqual(guest.get('/benzo/').status_code, 404)
+        self.assertRedirects(guest.get('/access/'), '/access/login/?next=/access/')
+
+    def test_segment_boundary_prevents_accessories_collision(self):
+        AdminPortalConfig.objects.filter(pk=1).update(admin_slug='access')
+        self.assertTrue(is_admin_portal_path('/access', 'access'))
+        self.assertTrue(is_admin_portal_path('/access/', 'access'))
+        self.assertTrue(is_admin_portal_path('/access/products/', 'access'))
+        self.assertFalse(is_admin_portal_path('/accessories/', 'access'))
+        self.assertFalse(is_admin_portal_path('/access-policy/', 'access'))
+
+        rf = RequestFactory()
+        mw = DualSessionMiddleware(lambda r: HttpResponse('OK'))
+        req_admin = rf.get('/access/')
+        req_store = rf.get('/accessories/')
+        self.assertEqual(mw._get_cookie_config(req_admin), ('benzo_admin_session', '/access/'))
+        self.assertEqual(mw._get_cookie_config(req_store), ('avail_smart_session', '/'))
+
+    def test_validation_rejects_reserved_invalid_and_wrong_password(self):
+        self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
+
+        bad_slugs = [
+            '', 'ab', 'a/b', 'https://availsmart.in/access', 'bad slug', '-bad', 'bad-',
+            'benzo', 'cart', 'accounts', 'static', 'media', 'catalog', 'orders',
+            'checkout', 'django-admin', 'admin', 'healthz', 'robots.txt', 'sitemap.xml',
+        ]
+        for bad in bad_slugs:
+            res = self.client.post('/benzo/portal-settings/', {
+                'admin_slug': bad,
+                'confirm_password': self.password,
+            })
+            self.assertEqual(res.status_code, 200, f"Slug {bad!r} should fail validation")
+            self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
+
+        # Wrong password must fail
+        wrong_pw_res = self.client.post('/benzo/portal-settings/', {
+            'admin_slug': 'access',
+            'confirm_password': 'WrongPassword!',
+        })
+        self.assertEqual(wrong_pw_res.status_code, 200)
+        self.assertContains(wrong_pw_res, 'Incorrect administrator password')
+        self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
+
+    def test_non_superuser_staff_cannot_access_or_change_portal_url(self):
+        staff_client = Client()
+        self._login_portal(staff_client, 'benzo', self.staff_user.email, self.password)
+
+        dash_res = staff_client.get('/benzo/')
+        self.assertEqual(dash_res.status_code, 200)
+        self.assertNotContains(dash_res, '/benzo/portal-settings/')
+
+        get_res = staff_client.get('/benzo/portal-settings/')
+        self.assertRedirects(get_res, '/benzo/')
+
+        post_res = staff_client.post('/benzo/portal-settings/', {
+            'admin_slug': 'hacked',
+            'confirm_password': self.password,
+        })
+        self.assertRedirects(post_res, '/benzo/')
+        self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
+
+    def test_management_command_show_and_set(self):
+        out = StringIO()
+        call_command('admin_url', show=True, stdout=out)
+        self.assertIn('/benzo/', out.getvalue())
+
+        out2 = StringIO()
+        call_command('admin_url', set='vault99', stdout=out2)
+        self.assertIn('/vault99/', out2.getvalue())
+
+        self.assertEqual(self.client.get('/benzo/').status_code, 404)
+        self.assertRedirects(self.client.get('/vault99/'), '/vault99/login/?next=/vault99/')
+
+        with self.assertRaises(CommandError):
+            call_command('admin_url', set='static', stdout=StringIO())

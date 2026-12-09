@@ -1,0 +1,202 @@
+{% extends 'dashboard/base.html' %}
+
+{% block header_title %}Portal URL &amp; Access Security{% endblock %}
+
+{% block admin_content %}
+<div class="max-w-4xl mx-auto space-y-8"
+     x-data="{
+         rawSlug: '{{ form.admin_slug.value|default:''|escapejs }}',
+         copied: false,
+         get cleanSlug() {
+             return (this.rawSlug || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+         },
+         copyCurrentUrl() {
+             if (navigator.clipboard) {
+                 navigator.clipboard.writeText('{{ portal_base_url|escapejs }}');
+                 this.copied = true;
+                 setTimeout(() => { this.copied = false; }, 2000);
+             }
+         }
+     }">
+
+    <!-- Top Header & Back Link -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+            <h2 class="text-xl font-bold text-emerald-dark tracking-tight">Dynamic Admin Portal URL</h2>
+            <p class="text-xs text-textMuted mt-0.5">
+                Change the secret entry path for the AvailSmart Control Center without editing code or restarting the server.
+            </p>
+        </div>
+        <a href="{% url 'dashboard:index' %}" class="text-xs font-semibold text-textMuted hover:text-emerald transition">
+            ← Back to Dashboard
+        </a>
+    </div>
+
+    <!-- Active URL Status Banner -->
+    <div class="bg-white rounded-3xl border border-emerald-border/70 shadow-soft p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="space-y-1.5">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-mint-tint border border-emerald-border text-[10px] font-bold uppercase tracking-wider text-emerald">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald animate-pulse"></span>
+                Active Entry Path
+            </span>
+            <div class="flex items-center flex-wrap gap-2">
+                <code class="text-base sm:text-lg font-bold font-mono text-emerald-dark break-all">{{ portal_base_url }}</code>
+            </div>
+            {% if config.previous_slug %}
+            <p class="text-[11px] text-textMuted">
+                Previous path <code class="font-mono bg-page px-1.5 py-0.5 rounded border border-emerald-border/50">/{{ config.previous_slug }}/</code> is disabled and returns 404 Not Found.
+            </p>
+            {% endif %}
+        </div>
+        <button type="button" @click="copyCurrentUrl()"
+            class="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-mint-tint hover:bg-mint-soft text-emerald-dark text-xs font-bold border border-emerald-border transition active:scale-95">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            <span x-text="copied ? 'Copied!' : 'Copy Live URL'">Copy Live URL</span>
+        </button>
+    </div>
+
+    <!-- Warning Callout -->
+    <div class="p-5 rounded-2xl bg-amber-50/90 border border-amber-200/80 flex items-start gap-3.5 text-xs text-amber-900">
+        <svg class="w-5 h-5 text-amber-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+        </svg>
+        <div class="space-y-1 leading-relaxed">
+            <p class="font-bold">Immediate Cutover Across All Workers</p>
+            <p>
+                As soon as you save a new slug, the old URL (currently <code class="font-mono font-semibold">/{{ active_slug }}/</code>)
+                stops working immediately and returns a <strong>404 Not Found</strong> error. Save or bookmark the new URL right away.
+                In an emergency on the server, run <code class="font-mono font-semibold">python manage.py admin_url --show</code>.
+            </p>
+        </div>
+    </div>
+
+    <!-- Update URL Form -->
+    <div class="bg-white rounded-3xl border border-emerald-border/80 shadow-soft p-6 sm:p-8">
+        <form method="POST" class="space-y-5"
+              onsubmit="return confirm('Switch admin portal URL immediately? The current URL /{{ active_slug }}/ will stop working and return 404.');">
+            {% csrf_token %}
+
+            {% if form.non_field_errors %}
+            <div class="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 space-y-1">
+                {% for err in form.non_field_errors %}
+                <p>{{ err }}</p>
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            <div>
+                <label for="{{ form.admin_slug.id_for_label }}"
+                    class="block text-xs font-bold text-textMain uppercase tracking-wider mb-1.5">
+                    New Admin Portal URL Segment *
+                </label>
+                <input type="text"
+                       name="{{ form.admin_slug.html_name }}"
+                       id="{{ form.admin_slug.id_for_label }}"
+                       x-model="rawSlug"
+                       value="{{ form.admin_slug.value|default:'' }}"
+                       placeholder="e.g. access"
+                       autocomplete="off"
+                       spellcheck="false"
+                       required
+                       class="w-full px-4 py-2.5 bg-white border border-emerald-border rounded-xl text-textMain text-sm font-mono lowercase focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent transition">
+
+                <!-- Live Preview -->
+                <div class="mt-2.5 p-3 rounded-xl bg-page border border-emerald-border/50 flex items-center justify-between gap-2 text-xs">
+                    <span class="text-textMuted font-medium shrink-0">Live Preview:</span>
+                    <code class="font-mono font-bold text-emerald-dark truncate"
+                          x-text="cleanSlug ? ('{{ origin_prefix|escapejs }}' + cleanSlug + '/') : '{{ origin_prefix|escapejs }}<your-slug>/'">
+                        {{ origin_prefix }}&lt;your-slug&gt;/
+                    </code>
+                </div>
+
+                <p class="text-[11px] text-textMuted mt-1.5">
+                    3–48 characters: lowercase letters, numbers, hyphens (<code class="font-mono">-</code>), or underscores (<code class="font-mono">_</code>). No slashes or spaces.
+                </p>
+                {% if form.admin_slug.errors %}
+                <p class="text-xs text-red-600 mt-1 font-medium">{{ form.admin_slug.errors.0 }}</p>
+                {% endif %}
+            </div>
+
+            <div>
+                <label for="{{ form.confirm_password.id_for_label }}"
+                    class="block text-xs font-bold text-textMain uppercase tracking-wider mb-1.5">
+                    Confirm Super Administrator Password *
+                </label>
+                {{ form.confirm_password }}
+                {% if form.confirm_password.errors %}
+                <p class="text-xs text-red-600 mt-1 font-medium">{{ form.confirm_password.errors.0 }}</p>
+                {% endif %}
+            </div>
+
+            <div class="pt-4 border-t border-emerald-border/60 flex items-center justify-end gap-3">
+                <a href="{% url 'dashboard:index' %}"
+                    class="px-5 py-2.5 rounded-full border border-emerald-border text-xs font-semibold text-textMuted hover:bg-page transition">
+                    Cancel
+                </a>
+                <button type="submit"
+                    class="px-6 py-2.5 rounded-full bg-emerald-dark hover:bg-emerald text-white text-xs font-bold shadow-md shadow-emerald/20 transition active:scale-95">
+                    Update Admin Portal URL
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Reserved Paths Reference -->
+    <div class="bg-white rounded-3xl border border-emerald-border/70 shadow-soft p-6 sm:p-7 space-y-3">
+        <h3 class="text-sm font-bold text-emerald-dark">Protected / Reserved Storefront &amp; Server Paths</h3>
+        <p class="text-xs text-textMuted">
+            These slugs are blocked automatically so changing the admin path can never break storefront routes or Nginx static/media serving:
+        </p>
+        <div class="flex flex-wrap gap-1.5 pt-1">
+            {% for rslug in reserved_slugs %}
+            <span class="px-2.5 py-1 rounded-lg bg-page border border-emerald-border/60 text-[11px] font-mono text-textMuted">/{{ rslug }}/</span>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Audit Trail -->
+    <div class="bg-white rounded-3xl border border-emerald-border/70 shadow-soft overflow-hidden">
+        <div class="px-6 py-5 border-b border-emerald-border/40 flex items-center justify-between">
+            <div>
+                <h3 class="text-sm font-bold text-emerald-dark">Portal URL Change History</h3>
+                <p class="text-[11px] text-textMuted mt-0.5">Immutable security audit log of past admin URL switches</p>
+            </div>
+        </div>
+        {% if history %}
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-page text-[10px] uppercase tracking-wider text-textMuted border-b border-emerald-border/40">
+                    <tr>
+                        <th class="px-6 py-3 font-bold">Previous Path</th>
+                        <th class="px-6 py-3 font-bold">New Path</th>
+                        <th class="px-6 py-3 font-bold">Changed By</th>
+                        <th class="px-6 py-3 font-bold">IP Address</th>
+                        <th class="px-6 py-3 font-bold">Timestamp</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-emerald-border/30">
+                    {% for item in history %}
+                    <tr class="hover:bg-page/60 transition">
+                        <td class="px-6 py-3.5 font-mono text-red-600 line-through">/{{ item.old_slug }}/</td>
+                        <td class="px-6 py-3.5 font-mono font-bold text-emerald-dark">/{{ item.new_slug }}/</td>
+                        <td class="px-6 py-3.5 text-textMain">{{ item.changed_by.email|default:"CLI / System" }}</td>
+                        <td class="px-6 py-3.5 font-mono text-textMuted">{{ item.changed_from_ip|default:"-" }}</td>
+                        <td class="px-6 py-3.5 text-textMuted">{{ item.changed_at|date:"M d, Y H:i" }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="px-6 py-8 text-center text-xs text-textMuted">
+            No URL changes recorded yet. Currently running on initial path <code class="font-mono font-semibold">/{{ active_slug }}/</code>.
+        </div>
+        {% endif %}
+    </div>
+
+</div>
+{% endblock %}

@@ -1,21 +1,25 @@
-# AvailSmart Production Deployment & Architecture Runbook
+# AvailSmart Production Deployment & Hostinger-to-VPS Migration Runbook
 
-This guide outlines step-by-step instructions to deploy **AvailSmart** to a production Linux server (Ubuntu 22.04/24.04 LTS) using **Nginx**, **Gunicorn**, **MariaDB/MySQL**, and **Let's Encrypt SSL**.
+This guide deploys **AvailSmart** (`availsmart.in`) on a clean Linux VPS (**Ubuntu 22.04/24.04 LTS**, recommended **2 vCPU / 2–4 GB RAM**, e.g. Hostinger KVM 1 or KVM 2) using **Nginx**, **Gunicorn (`gthread`)**, **systemd**, **MariaDB**, and **Let's Encrypt SSL**, and migrates your existing live data from Hostinger shared hosting.
+
+> **Why VPS instead of Shared Hosting?**  
+> On shared hosting, CloudLinux `enforce_symlinksifowner` blocks venv Python symlink execution, cron `timeout -s 9 1800` kills long-running processes every 30 minutes, and shared MySQL enforces a 20 connections/sec limit. On a VPS, `systemd` supervises Gunicorn natively with `Restart=always`, Nginx proxies directly to `/run/availsmart/availsmart.sock` with zero PHP bridge overhead, and MariaDB has dedicated connections.
 
 ---
 
-## 1. Server Prerequisites & System Dependencies
+## 1. Provision & Prepare the Ubuntu VPS
 
-Run the following on your clean server:
+Connect to your VPS via SSH and install core dependencies:
 
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install -y python3-pip python3-venv python3-dev build-essential \
-    libssl-dev libffi-dev libmariadb-dev libmariadb-dev-compat \
-    mariadb-server nginx git curl ufw
+sudo apt install -y python3 python3-pip python3-venv python3-dev build-essential \
+    libssl-dev libffi-dev default-libmysqlclient-dev pkg-config \
+    mariadb-server nginx git curl ufw certbot python3-certbot-nginx
 ```
 
-Enable the firewall allowing SSH, HTTP, and HTTPS:
+Configure the firewall:
+
 ```bash
 sudo ufw allow OpenSSH
 sudo ufw allow 'Nginx Full'
@@ -24,32 +28,59 @@ sudo ufw enable
 
 ---
 
-## 2. Production Database Setup (MariaDB / MySQL)
+## 2. Export Live Database & Media from Hostinger Shared Hosting
 
-Secure your database engine and create the AvailSmart user:
+On your **existing Hostinger shared server** (`ssh myserver`), run the read-only export script (or copy `deploy/export_from_hostinger.sh` up):
 
 ```bash
-sudo mysql_secure_installation
+bash ~/availsmart/deploy/export_from_hostinger.sh
 ```
 
-Login to the database shell:
+This creates a timestamped directory (`~/availsmart_migration_YYYYMMDD_HHMMSS/`) containing:
+- `availsmart_db.sql.gz` (exported with `--single-transaction --no-tablespaces`)
+- `availsmart_media.tar.gz` (all product and banner images)
+
+Transfer both files from Hostinger (or via your local machine) onto the new VPS `/tmp/`:
+
 ```bash
-sudo mysql -u root -p
-```
-
-Execute SQL commands:
-```sql
-CREATE DATABASE availsmart_prod_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-
-CREATE USER 'availsmart_user'@'localhost' IDENTIFIED BY 'StrongServerPassword9921!';
-GRANT ALL PRIVILEGES ON availsmart_prod_db.* TO 'availsmart_user'@'localhost';
-FLUSH PRIVILEGES;
-EXIT;
+scp -P 65002 u390470426@217.21.74.188:~/availsmart_migration_*/availsmart_* ./
+scp availsmart_db.sql.gz availsmart_media.tar.gz root@YOUR_VPS_IP:/tmp/
 ```
 
 ---
 
-## 3. Clone Repository & Setup Virtual Environment
+## 3. Set Up MariaDB & Import Existing Store Data on the VPS
+
+Secure MariaDB and create the production database & user:
+
+```bash
+sudo mysql_secure_installation
+sudo mysql -u root
+```
+
+```sql
+CREATE DATABASE availsmart_prod_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'availsmart_user'@'127.0.0.1' IDENTIFIED BY 'REPLACE_WITH_STRONG_PASSWORD';
+GRANT ALL PRIVILEGES ON availsmart_prod_db.* TO 'availsmart_user'@'127.0.0.1';
+FLUSH PRIVILEGES;
+EXIT;
+```
+
+Import the exported Hostinger database:
+
+```bash
+gunzip -c /tmp/availsmart_db.sql.gz | mysql -u availsmart_user -p availsmart_prod_db
+```
+
+Verify row counts match your live store (for example `catalog_product` = 16+):
+
+```bash
+mysql -u availsmart_user -p availsmart_prod_db -e "SELECT COUNT(*) AS products FROM catalog_product; SELECT COUNT(*) AS orders FROM orders_order; SELECT COUNT(*) AS users FROM accounts_user;"
+```
+
+---
+
+## 4. Deploy Application Code, Media & Virtual Environment
 
 ```bash
 sudo mkdir -p /var/www/availsmart
@@ -58,204 +89,105 @@ cd /var/www/availsmart
 
 git clone <YOUR_GIT_REPO_URL> .
 
-# Create and activate virtual environment
 python3 -m venv .venv
 source .venv/bin/activate
-
-# Upgrade pip and install production dependencies
 pip install --upgrade pip
-pip install -r requirements.txt gunicorn
+pip install -r requirements.txt
 ```
 
----
+Restore the exported `media/` uploads:
 
-## 4. Production Environment Configuration
+```bash
+tar -xzf /tmp/availsmart_media.tar.gz -C /var/www/availsmart
+```
 
-Copy the production sample to `.env`:
+Create `/var/www/availsmart/.env` from `.env.production.example` and fill in your `SECRET_KEY`, `DB_PASSWORD`, and `EMAIL_HOST_PASSWORD` (for `support@availsmart.in` on `smtp.hostinger.com:465`):
+
 ```bash
 cp .env.production.example .env
 nano .env
 ```
 
-Ensure the following variables are configured:
-```ini
-SECRET_KEY=generate-a-strong-random-50-character-secret-key-here
-DEBUG=False
-ALLOWED_HOSTS=availsmart.com,www.availsmart.com,YOUR_SERVER_IP
-
-DB_ENGINE=django.db.backends.mysql
-DB_NAME=availsmart_prod_db
-DB_USER=availsmart_user
-DB_PASSWORD=StrongServerPassword9921!
-DB_HOST=127.0.0.1
-DB_PORT=3306
-
-SECURE_SSL_REDIRECT=True
-```
-
----
-
-## 5. Migrations, Static Collection & Seed Data
-
-Run migrations and collect all static assets:
+Apply any pending migrations, collect static files, and set ownership for `www-data`:
 
 ```bash
+source .venv/bin/activate
 python manage.py migrate
 python manage.py collectstatic --noinput
+python manage.py check --deploy
 
-# Populate initial product catalog, categories, and brands
-python manage.py seed_data
-```
-
-Ensure write permissions for media upload directories:
-```bash
-sudo chown -R www-data:www-data /var/www/availsmart/media
-sudo chmod -R 775 /var/www/availsmart/media
+sudo chown -R www-data:www-data /var/www/availsmart
+sudo chmod 600 /var/www/availsmart/.env
 ```
 
 ---
 
-## 6. Gunicorn Systemd Service
+## 5. Enable Systemd Service (Gunicorn) & Nginx
 
-Create a systemd service file to manage the WSGI server:
+Install the unit file and Nginx server block from `deploy/`:
 
 ```bash
-sudo nano /etc/systemd/system/availsmart.service
-```
-
-Paste the following configuration:
-
-```ini
-[Unit]
-Description=AvailSmart Gunicorn Daemon
-After=network.target
-
-[Service]
-User=www-data
-Group=www-data
-WorkingDirectory=/var/www/availsmart
-ExecStart=/var/www/availsmart/.venv/bin/gunicorn \
-          --access-logfile /var/log/availsmart-access.log \
-          --error-logfile /var/log/availsmart-error.log \
-          --workers 3 \
-          --bind unix:/run/availsmart.sock \
-          availsmart.wsgi:application
-
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Start and enable the service:
-```bash
+sudo cp /var/www/availsmart/deploy/availsmart.service /etc/systemd/system/availsmart.service
 sudo systemctl daemon-reload
-sudo systemctl start availsmart
-sudo systemctl enable availsmart
+sudo systemctl enable --now availsmart
 sudo systemctl status availsmart
 ```
 
----
-
-## 7. Nginx Reverse Proxy Configuration
-
-Create an Nginx configuration file:
+Verify Gunicorn and the `/healthz/` readiness probe over the Unix socket before exposing Nginx:
 
 ```bash
-sudo nano /etc/nginx/sites-available/availsmart
+curl --unix-socket /run/availsmart/availsmart.sock http://localhost/healthz/
+# Expected: {"status": "ok", "database": "ok"}
 ```
 
-Paste the following server block:
+Configure Nginx:
 
-```nginx
-server {
-    listen 80;
-    server_name availsmart.com www.availsmart.com;
-
-    client_max_body_size 10M;
-
-    # Static Assets Cache
-    location /static/ {
-        alias /var/www/availsmart/staticfiles/;
-        expires 30d;
-        add_header Cache-Control "public, max-age=2592000, immutable";
-    }
-
-    # Media Uploads (thumbnails and product photos)
-    location /media/ {
-        alias /var/www/availsmart/media/;
-        expires 7d;
-        add_header Cache-Control "public, max-age=604800";
-    }
-
-    # Proxy to Gunicorn
-    location / {
-        include proxy_params;
-        proxy_pass http://unix:/run/availsmart.sock;
-    }
-}
-```
-
-Enable the site configuration and restart Nginx:
 ```bash
-sudo ln -s /etc/nginx/sites-available/availsmart /etc/nginx/sites-enabled/
+sudo cp /var/www/availsmart/deploy/nginx-availsmart.conf /etc/nginx/sites-available/availsmart
+sudo ln -sf /etc/nginx/sites-available/availsmart /etc/nginx/sites-enabled/availsmart
+sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t
-sudo systemctl restart nginx
+sudo systemctl reload nginx
+```
+
+Test Nginx locally via `Host` header before switching DNS:
+
+```bash
+curl -i -H "Host: availsmart.in" http://127.0.0.1/healthz/
 ```
 
 ---
 
-## 8. SSL Certificate via Certbot
+## 6. DNS Cutover & SSL Certificate (Certbot)
 
-Install Certbot and provision a free Let's Encrypt SSL certificate:
+1. In your domain DNS (Hostinger DNS / Cloudflare), point the `A` records for `@` (`availsmart.in`) and `www` (`www.availsmart.in`) to **`YOUR_VPS_IP`** (keep Hostinger MX/SPF/DKIM records untouched so `support@availsmart.in` email keeps working).
+2. Wait until `dig +short availsmart.in` returns `YOUR_VPS_IP`.
+3. Provision Let's Encrypt HTTPS certificates:
 
 ```bash
-sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d availsmart.com -d www.availsmart.com
+sudo certbot --nginx -d availsmart.in -d www.availsmart.in
 ```
 
-Certbot will automatically update the Nginx configuration to enforce HTTP-to-HTTPS redirects and configure renewal timers.
+Certbot updates `/etc/nginx/sites-available/availsmart` to enforce HTTPS and configures automatic renewal.
 
 ---
 
-## 9. Automated Database Backup Cron
+## 7. Automated Daily Backups
 
-Create an automated daily backup script:
-
-```bash
-sudo nano /usr/local/bin/backup-availsmart.sh
-```
+Install the backup script (reads DB credentials from `/var/www/availsmart/.env` and rotates backups after 14 days):
 
 ```bash
-#!/bin/bash
-BACKUP_DIR="/var/backups/availsmart"
-mkdir -p $BACKUP_DIR
-DATE=$(date +"%Y%m%d_%H%M%S")
-mysqldump -u availsmart_user -p'StrongServerPassword9921!' availsmart_prod_db | gzip > "$BACKUP_DIR/availsmart_$DATE.sql.gz"
-# Keep only last 14 days of backups
-find $BACKUP_DIR -name "availsmart_*.sql.gz" -mtime +14 -delete
-```
-
-Make executable and add to crontab:
-```bash
-sudo chmod +x /usr/local/bin/backup-availsmart.sh
-(crontab -l 2>/dev/null; echo "0 2 * * * /usr/local/bin/backup-availsmart.sh") | crontab -
+sudo chmod +x /var/www/availsmart/deploy/backup-availsmart.sh
+(sudo crontab -l 2>/dev/null; echo "0 2 * * * /var/www/availsmart/deploy/backup-availsmart.sh") | sudo crontab -
 ```
 
 ---
 
-## 10. Production Verification Checklist
+## 8. Post-Cutover Verification Checklist
 
-1. **Security Headers**:
-   - `X-Content-Type-Options: nosniff` active.
-   - `X-Frame-Options: DENY` active (prevents clickjacking).
-   - `CSRF_COOKIE_SECURE` and `SESSION_COOKIE_SECURE` active over HTTPS.
-2. **SEO & Structured Data**:
-   - Verify `https://availsmart.com/robots.txt` loads and points to `/sitemap.xml`.
-   - Verify `https://availsmart.com/sitemap.xml` lists all catalog categories and products.
-   - Verify Google Rich Results test on any product page detects `Product` and `Offer` schema.
-3. **Database Performance**:
-   - All slug, category, brand, price, is_active, and created_at fields are indexed.
-4. **Image Optimization**:
-   - Pillow automatically generates compressed WebP thumbnails on upload.
+1. `curl -i https://availsmart.in/healthz/` returns `HTTP/2 200` and `{"status": "ok", "database": "ok"}` (confirm no redirect loop).
+2. `https://availsmart.in/` renders homepage with product images under `/media/` and assets under `/static/`.
+3. `https://availsmart.in/robots.txt` and `https://availsmart.in/sitemap.xml` list `https://availsmart.in/...` URLs (not `http://`).
+4. Test guest cart -> OTP email (`support@availsmart.in`) -> checkout flow.
+5. Check logs cleanly via `sudo journalctl -u availsmart -n 50 --no-pager`.
+6. After confirming 24h stability on the VPS, disable the legacy cron job (`CRONJOBID:Pa3OrE4OPq`) in Hostinger hPanel.

@@ -1,0 +1,33 @@
+[Unit]
+Description=AvailSmart Gunicorn WSGI Daemon
+After=network.target mariadb.service mysql.service
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/availsmart
+EnvironmentFile=/var/www/availsmart/.env
+RuntimeDirectory=availsmart
+RuntimeDirectoryMode=0755
+
+ExecStart=/var/www/availsmart/.venv/bin/gunicorn \
+          --workers 3 \
+          --threads 2 \
+          --worker-class gthread \
+          --timeout 60 \
+          --graceful-timeout 30 \
+          --keep-alive 5 \
+          --max-requests 1000 \
+          --max-requests-jitter 100 \
+          --access-logfile - \
+          --error-logfile - \
+          --bind unix:/run/availsmart/availsmart.sock \
+          availsmart.wsgi:application
+
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

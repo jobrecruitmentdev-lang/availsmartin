@@ -5,6 +5,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
     <title>{% block title %}AvailSmart Control Center - Staff Admin Portal{% endblock %}</title>
 
     <!-- Favicon -->
@@ -199,6 +200,20 @@
                 </svg>
                 <span>Home Banners</span>
             </a>
+
+            {% if request.user.is_superuser %}
+            <!-- Security & System Section -->
+            <p class="px-3 pt-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-mint-soft/50">Security</p>
+
+            <a href="{% url 'dashboard:portal_settings' %}"
+                class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition {% if active_menu == 'portal_settings' %}bg-emerald text-white shadow-sm{% else %}text-mint-soft/80 hover:bg-emerald/30 hover:text-white{% endif %}">
+                <svg class="w-5 h-5 text-mint-soft shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                        d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+                <span>Portal URL</span>
+            </a>
+            {% endif %}
         </div>
 
         <!-- Sidebar Footer Action Links -->

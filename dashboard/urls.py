@@ -57,4 +57,7 @@ urlpatterns = [
     path('banners/add/', views.banner_add, name='banner_add'),
     path('banners/<int:pk>/edit/', views.banner_edit, name='banner_edit'),
     path('banners/<int:pk>/delete/', views.banner_delete, name='banner_delete'),
+
+    # Portal Security & URL Settings
+    path('portal-settings/', views.portal_settings_view, name='portal_settings'),
 ]

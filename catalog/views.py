@@ -1,7 +1,9 @@
 import json
+import logging
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse, HttpResponse
+from django.db import connection
 from django.db.models import Q, Min, Max, Count, Avg, Case, When, F, DecimalField
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.template.loader import render_to_string
@@ -747,7 +749,6 @@ def robots_txt_view(request):
     """
     lines = [
         "User-agent: *",
-        "Disallow: /benzo/",
         "Disallow: /django-admin/",
         "Disallow: /accounts/",
         "Disallow: /cart/",
@@ -840,3 +841,20 @@ def privacy_view(request):
 def terms_view(request):
     """Terms of Craft & Purchase."""
     return render(request, 'catalog/terms.html')
+
+
+logger = logging.getLogger(__name__)
+
+
+def healthz_view(request):
+    """Lightweight readiness probe verifying database connectivity."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+        response = JsonResponse({"status": "ok", "database": "ok"}, status=200)
+    except Exception:
+        logger.exception("Health check database probe failed")
+        response = JsonResponse({"status": "error", "database": "unavailable"}, status=503)
+    response["Cache-Control"] = "no-store"
+    return response

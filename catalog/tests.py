@@ -1,8 +1,9 @@
 import json
 from decimal import Decimal
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
+from unittest.mock import patch
 from io import BytesIO
 from PIL import Image
 
@@ -285,3 +286,36 @@ class CatalogPhase4Tests(TestCase):
         self.assertEqual(data2['action'], 'removed')
         self.assertEqual(data2['wishlist_count'], 0)
         self.assertFalse(Wishlist.objects.filter(user=self.customer, product=self.prod_headphones).exists())
+
+
+class ProductionReadinessTests(TestCase):
+    def test_healthz_returns_ok_with_no_store_cache(self):
+        """Readiness probe verifies DB connectivity and returns 200 OK."""
+        response = self.client.get(reverse('healthz'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'status': 'ok', 'database': 'ok'})
+        self.assertEqual(response.get('Cache-Control'), 'no-store')
+
+    def test_healthz_returns_503_when_db_unavailable(self):
+        """Readiness probe returns 503 without leaking exception tracebacks when DB fails."""
+        with patch('catalog.views.connection.cursor', side_effect=RuntimeError('DB unreachable')):
+            with self.assertLogs('catalog.views', level='ERROR'):
+                response = self.client.get(reverse('healthz'))
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {'status': 'error', 'database': 'unavailable'})
+
+    @override_settings(
+        DEBUG=False,
+        ALLOWED_HOSTS=['availsmart.in', 'testserver', 'localhost', '127.0.0.1'],
+        SECURE_SSL_REDIRECT=True,
+        SECURE_REDIRECT_EXEMPT=[r'^healthz/$'],
+        SECURE_PROXY_SSL_HEADER=('HTTP_X_FORWARDED_PROTO', 'https'),
+    )
+    def test_healthz_and_proxy_ssl_header_avoid_redirect_loop(self):
+        """Reverse proxy X-Forwarded-Proto=https avoids 301 redirect loops and /healthz/ stays exempt."""
+        health_resp = self.client.get('/healthz/')
+        self.assertEqual(health_resp.status_code, 200)
+
+        robots_resp = self.client.get('/robots.txt', HTTP_X_FORWARDED_PROTO='https', HTTP_HOST='availsmart.in')
+        self.assertEqual(robots_resp.status_code, 200)
+        self.assertIn('Sitemap: https://availsmart.in/sitemap.xml', robots_resp.content.decode())

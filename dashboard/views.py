@@ -1,29 +1,64 @@
 import time
 import json
 from decimal import Decimal
+from functools import wraps
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.views import redirect_to_login
 from django.contrib import messages
-from django.contrib.auth.decorators import user_passes_test
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Sum, Count, Q, F, Case, When, Value, IntegerField
+from django.urls import reverse, set_urlconf
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import slugify
 from datetime import timedelta
 
 from accounts.forms import AdminLoginForm
 from accounts.models import User
+from availsmart.middleware import is_admin_portal_path
+from availsmart.urlconf_loader import get_urlconf_for_slug
 from catalog.models import (
     Product, Category, Brand, ProductColor, ProductImage,
     ProductVariant, ProductSpecification, Review, Banner
 )
 from cart.models import Coupon
 from orders.models import Order, OrderItem, Payment
-from .forms import CategoryForm, BrandForm, ProductBaseForm, CouponForm, BannerForm
+from .forms import CategoryForm, BrandForm, ProductBaseForm, CouponForm, BannerForm, PortalSettingsForm
+from .models import AdminPortalConfig, AdminPortalSlugHistory
+from .portal_config import (
+    RESERVED_ADMIN_SLUGS,
+    get_active_admin_slug,
+    update_admin_portal_slug,
+)
 
 
 def is_staff_or_superuser(user):
     return user.is_authenticated and (user.is_staff or user.is_superuser)
+
+
+def admin_required(view_func):
+    """
+    Require an authenticated staff/superuser and redirect unauthenticated visitors
+    to the active dynamic admin login URL at request time.
+    """
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        if is_staff_or_superuser(request.user):
+            return view_func(request, *args, **kwargs)
+        return redirect_to_login(
+            request.get_full_path(),
+            reverse('dashboard:login'),
+        )
+    return _wrapped
+
+
+def _get_client_ip(request):
+    forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    if forwarded_for:
+        return forwarded_for.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR')
 
 
 # ==========================================
@@ -59,7 +94,21 @@ def admin_login_view(request):
                     session.pop('admin_lockout_until', None)
                     messages.success(request, f"Welcome to the AvailSmart Admin Portal, {user.name}!")
                     next_url = request.GET.get('next')
-                    return redirect(next_url if next_url and (next_url.startswith('/benzo') or next_url.startswith('/admin')) else 'dashboard:index')
+                    active_slug = getattr(request, 'admin_portal_slug', None) or get_active_admin_slug()
+                    is_safe_next = (
+                        next_url
+                        and url_has_allowed_host_and_scheme(
+                            next_url,
+                            allowed_hosts={request.get_host()},
+                            require_https=request.is_secure(),
+                        )
+                        and (
+                            is_admin_portal_path(next_url.split('?', 1)[0], active_slug)
+                            or next_url.startswith('/django-admin/')
+                            or next_url.startswith('/admin/')
+                        )
+                    )
+                    return redirect(next_url if is_safe_next else 'dashboard:index')
             else:
                 attempts = session.get('admin_attempts', 0) + 1
                 session['admin_attempts'] = attempts
@@ -84,7 +133,7 @@ def admin_logout_view(request):
 # ==========================================
 # DASHBOARD OVERVIEW & ANALYTICS (CHART.JS)
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def admin_dashboard(request):
     total_products = Product.objects.count()
     total_orders = Order.objects.count()
@@ -137,7 +186,7 @@ def admin_dashboard(request):
 # ==========================================
 # CATEGORIES CRUD
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def category_list(request):
     query = request.GET.get('q', '').strip()
     level = request.GET.get('level', 'all').strip()
@@ -190,7 +239,7 @@ def category_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def category_add(request):
     if request.method == 'POST':
         form = CategoryForm(request.POST, request.FILES)
@@ -208,7 +257,7 @@ def category_add(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def category_edit(request, pk):
     category = get_object_or_404(Category, pk=pk)
     if request.method == 'POST':
@@ -228,7 +277,7 @@ def category_edit(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def category_delete(request, pk):
     category = get_object_or_404(Category, pk=pk)
     if request.method == 'POST':
@@ -241,7 +290,7 @@ def category_delete(request, pk):
 # ==========================================
 # BRANDS CRUD
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def brand_list(request):
     query = request.GET.get('q', '').strip()
     brands = Brand.objects.annotate(product_count=Count('products')).order_by('name')
@@ -259,7 +308,7 @@ def brand_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def brand_add(request):
     if request.method == 'POST':
         form = BrandForm(request.POST, request.FILES)
@@ -277,7 +326,7 @@ def brand_add(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def brand_edit(request, pk):
     brand = get_object_or_404(Brand, pk=pk)
     if request.method == 'POST':
@@ -297,7 +346,7 @@ def brand_edit(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def brand_delete(request, pk):
     brand = get_object_or_404(Brand, pk=pk)
     if request.method == 'POST':
@@ -310,7 +359,7 @@ def brand_delete(request, pk):
 # ==========================================
 # PRODUCTS CRUD (DYNAMIC COLORS, IMAGES & VARIANTS)
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def product_list(request):
     query = request.GET.get('q', '').strip()
     category_id = request.GET.get('category')
@@ -354,7 +403,7 @@ def product_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def product_add(request):
     if request.method == 'POST':
         form = ProductBaseForm(request.POST)
@@ -448,7 +497,7 @@ def product_add(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def product_edit(request, pk):
     product = get_object_or_404(
         Product.objects.prefetch_related('colors__images', 'colors__variants', 'specifications'),
@@ -579,7 +628,7 @@ def product_edit(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def product_delete(request, pk):
     product = get_object_or_404(Product, pk=pk)
     if request.method == 'POST':
@@ -589,7 +638,7 @@ def product_delete(request, pk):
     return redirect('dashboard:product_list')
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def product_bulk_action(request):
     if request.method == 'POST':
         action = request.POST.get('bulk_action')
@@ -620,7 +669,7 @@ def product_bulk_action(request):
 # ==========================================
 # ORDERS MANAGEMENT
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def order_list(request):
     query = request.GET.get('q', '').strip()
     status_filter = request.GET.get('status')
@@ -651,7 +700,7 @@ def order_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def order_detail(request, pk):
     order = get_object_or_404(
         Order.objects.select_related('user').prefetch_related('items__variant', 'payments'),
@@ -665,7 +714,7 @@ def order_detail(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def order_change_status(request, pk):
     order = get_object_or_404(Order, pk=pk)
     if request.method == 'POST':
@@ -692,7 +741,7 @@ def order_change_status(request, pk):
     return redirect('dashboard:order_detail', pk=pk)
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def order_invoice(request, pk):
     order = get_object_or_404(
         Order.objects.select_related('user').prefetch_related('items'),
@@ -704,7 +753,7 @@ def order_invoice(request, pk):
 # ==========================================
 # USERS / CUSTOMERS MANAGEMENT
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def user_list(request):
     query = request.GET.get('q', '').strip()
     status_filter = request.GET.get('status')
@@ -733,7 +782,7 @@ def user_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def user_detail(request, pk):
     customer = get_object_or_404(User.objects.prefetch_related('addresses', 'orders'), pk=pk)
     total_spent = customer.orders.filter(payment_status='completed').aggregate(sum=Sum('total'))['sum'] or 0
@@ -745,7 +794,7 @@ def user_detail(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def user_toggle_status(request, pk):
     customer = get_object_or_404(User, pk=pk)
     if request.method == 'POST':
@@ -759,7 +808,7 @@ def user_toggle_status(request, pk):
 # ==========================================
 # REVIEWS MANAGEMENT
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def review_list(request):
     status_filter = request.GET.get('status')
     reviews = Review.objects.select_related('user', 'product').order_by('-created_at')
@@ -779,7 +828,7 @@ def review_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def review_approve(request, pk):
     review = get_object_or_404(Review, pk=pk)
     review.is_approved = True
@@ -788,7 +837,7 @@ def review_approve(request, pk):
     return redirect('dashboard:review_list')
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def review_delete(request, pk):
     review = get_object_or_404(Review, pk=pk)
     product = review.product
@@ -801,7 +850,7 @@ def review_delete(request, pk):
 # ==========================================
 # COUPONS CRUD
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def coupon_list(request):
     coupons = Coupon.objects.order_by('-created_at')
     paginator = Paginator(coupons, 15)
@@ -813,7 +862,7 @@ def coupon_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def coupon_add(request):
     if request.method == 'POST':
         form = CouponForm(request.POST)
@@ -831,7 +880,7 @@ def coupon_add(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def coupon_edit(request, pk):
     coupon = get_object_or_404(Coupon, pk=pk)
     if request.method == 'POST':
@@ -851,7 +900,7 @@ def coupon_edit(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def coupon_delete(request, pk):
     coupon = get_object_or_404(Coupon, pk=pk)
     code = coupon.code
@@ -863,7 +912,7 @@ def coupon_delete(request, pk):
 # ==========================================
 # HOMEPAGE BANNERS CRUD
 # ==========================================
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def banner_list(request):
     banners = Banner.objects.order_by('sort_order', '-created_at')
     return render(request, 'dashboard/banners/list.html', {
@@ -872,7 +921,7 @@ def banner_list(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def banner_add(request):
     if request.method == 'POST':
         form = BannerForm(request.POST, request.FILES)
@@ -890,7 +939,7 @@ def banner_add(request):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def banner_edit(request, pk):
     banner = get_object_or_404(Banner, pk=pk)
     if request.method == 'POST':
@@ -910,10 +959,68 @@ def banner_edit(request, pk):
     })
 
 
-@user_passes_test(is_staff_or_superuser, login_url='/benzo/login/')
+@admin_required
 def banner_delete(request, pk):
     banner = get_object_or_404(Banner, pk=pk)
     title = banner.title
     banner.delete()
     messages.success(request, f"Banner '{title}' deleted.")
     return redirect('dashboard:banner_list')
+
+
+# ==========================================
+# PORTAL SECURITY & DYNAMIC URL SETTINGS
+# ==========================================
+@admin_required
+def portal_settings_view(request):
+    if not request.user.is_superuser:
+        messages.error(request, "Only Super Administrators can change the admin portal URL.")
+        return redirect('dashboard:index')
+
+    config = AdminPortalConfig.get_solo()
+    active_slug = config.admin_slug
+
+    if request.method == 'POST':
+        form = PortalSettingsForm(request.POST, user=request.user, current_slug=active_slug)
+        if form.is_valid():
+            old_cookie_path = getattr(request, '_session_cookie_path', f'/{active_slug}/')
+            try:
+                config, old_slug, new_slug = update_admin_portal_slug(
+                    form.cleaned_data['admin_slug'],
+                    user=request.user,
+                    ip_address=_get_client_ip(request),
+                )
+            except ValidationError as exc:
+                form.add_error('admin_slug', exc.messages)
+            else:
+                new_urlconf = get_urlconf_for_slug(new_slug)
+                request.admin_portal_slug = new_slug
+                request.urlconf = new_urlconf
+                set_urlconf(new_urlconf)
+
+                # Rotate session key and move cookie Path from /<old_slug>/ to /<new_slug>/
+                request._obsolete_admin_cookie_path = old_cookie_path
+                request._session_cookie_path = f'/{new_slug}/'
+                request.session.cycle_key()
+
+                messages.success(
+                    request,
+                    f"Admin portal URL changed to /{new_slug}/. Old path /{old_slug}/ is now disabled (404)."
+                )
+                return redirect('dashboard:portal_settings')
+    else:
+        form = PortalSettingsForm(user=request.user, current_slug=active_slug)
+
+    history = AdminPortalSlugHistory.objects.select_related('changed_by')[:15]
+    portal_base_url = f"{request.scheme}://{request.get_host()}/{active_slug}/"
+
+    return render(request, 'dashboard/portal_settings.html', {
+        'form': form,
+        'config': config,
+        'active_slug': active_slug,
+        'portal_base_url': portal_base_url,
+        'origin_prefix': f"{request.scheme}://{request.get_host()}/",
+        'history': history,
+        'reserved_slugs': sorted(RESERVED_ADMIN_SLUGS),
+        'active_menu': 'portal_settings',
+    })
