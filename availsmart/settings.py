@@ -152,6 +152,7 @@ SESSION_COOKIE_NAME = 'avail_smart_session'
 CUSTOMER_SESSION_COOKIE_NAME = 'avail_smart_session'
 ADMIN_SESSION_COOKIE_NAME = 'benzo_admin_session'
 ADMIN_PORTAL_DEFAULT_SLUG = os.getenv('ADMIN_PORTAL_DEFAULT_SLUG', 'benzo')
+ENABLE_DJANGO_ADMIN = os.getenv('ENABLE_DJANGO_ADMIN', 'True' if DEBUG else 'False').lower() in ('true', '1', 't')
 SESSION_COOKIE_AGE = 86400 * 14  # 14 days
 SESSION_SAVE_EVERY_REQUEST = True
 

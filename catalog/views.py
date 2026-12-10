@@ -749,7 +749,6 @@ def robots_txt_view(request):
     """
     lines = [
         "User-agent: *",
-        "Disallow: /django-admin/",
         "Disallow: /accounts/",
         "Disallow: /cart/",
         "Disallow: /orders/",

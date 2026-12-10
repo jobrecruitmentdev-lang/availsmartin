@@ -68,6 +68,9 @@ $headers = [];
 foreach ($_SERVER as $key => $value) {
     if (strpos($key, 'HTTP_') === 0) {
         $header_name = str_replace(' ', '-', ucwords(strtolower(str_replace('_', ' ', substr($key, 5)))));
+        if (in_array($header_name, ['X-Forwarded-For', 'Cf-Connecting-Ip', 'X-Real-Ip'], true)) {
+            continue;
+        }
         if ($header_name === 'Host') {
             $headers[] = "Host: " . ($_SERVER['HTTP_HOST'] ?? 'availsmart.in');
         } else {
@@ -88,8 +91,13 @@ foreach ($_SERVER as $key => $value) {
     }
 }
 
-// Client IP & HTTPS detection
-$remote_ip = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? $_SERVER['HTTP_X_FORWARDED_FOR'] ?? $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+// Client IP & HTTPS detection (never trust leftmost client-spoofed X-Forwarded-For)
+$remote_ip = $_SERVER['REMOTE_ADDR'] ?? '';
+if (empty($remote_ip) || $remote_ip === '127.0.0.1' || $remote_ip === '::1') {
+    $xff = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '127.0.0.1';
+    $xff_parts = array_filter(array_map('trim', explode(',', $xff)));
+    $remote_ip = $xff_parts ? end($xff_parts) : '127.0.0.1';
+}
 $headers[] = "X-Forwarded-For: $remote_ip";
 $proto = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['SERVER_PORT'] ?? 80) == 443 ? 'https' : 'http';
 if (isset($_SERVER['HTTP_X_FORWARDED_PROTO'])) {

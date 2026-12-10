@@ -32,17 +32,19 @@ def build_urlpatterns(admin_slug):
 
         # Secret Custom AvailSmart Admin Panel (Dynamic active slug)
         path(f'{admin_slug}/', include('dashboard.urls', namespace='dashboard')),
+    ]
 
-        # Internal Django admin (backup/system)
-        path('django-admin/', admin.site.urls),
+    if getattr(settings, 'ENABLE_DJANGO_ADMIN', False):
+        patterns.append(path('django-admin/', admin.site.urls))
 
+    patterns.extend([
         # E-commerce core apps
         path('accounts/', include('accounts.urls', namespace='accounts')),
         path('cart/', include('cart.urls', namespace='cart')),
         path('checkout/', order_views.checkout_view, name='checkout_direct'),
         path('orders/', include('orders.urls', namespace='orders')),
         path('', include('catalog.urls', namespace='catalog')),
-    ]
+    ])
 
     if settings.DEBUG:
         patterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
@@ -53,22 +55,24 @@ def build_urlpatterns(admin_slug):
 
 def get_urlconf_for_slug(admin_slug):
     """
-    Return a hashable, module-like URLConf object cached for `admin_slug`.
+    Return a hashable, module-like URLConf object cached for `(admin_slug, enable_django_admin)`.
 
     Django's `_get_cached_resolver(urlconf)` caches one `URLResolver` per distinct
     object, so each Gunicorn worker resolves the active admin path and returns
     404 on obsolete paths without needing a server restart.
     """
+    django_admin_enabled = bool(getattr(settings, 'ENABLE_DJANGO_ADMIN', False))
+    cache_key = (admin_slug, django_admin_enabled)
     with _URLCONF_LOCK:
-        cached = _URLCONF_CACHE.get(admin_slug)
+        cached = _URLCONF_CACHE.get(cache_key)
         if cached is not None:
-            _URLCONF_CACHE.move_to_end(admin_slug)
+            _URLCONF_CACHE.move_to_end(cache_key)
             return cached
 
-        module = types.ModuleType(f'availsmart._dynamic_urlconf_{admin_slug}')
+        module = types.ModuleType(f'availsmart._dynamic_urlconf_{admin_slug}_{int(django_admin_enabled)}')
         module.urlpatterns = build_urlpatterns(admin_slug)
 
-        _URLCONF_CACHE[admin_slug] = module
+        _URLCONF_CACHE[cache_key] = module
         while len(_URLCONF_CACHE) > MAX_CACHED_URLCONFS:
             _URLCONF_CACHE.popitem(last=False)
 

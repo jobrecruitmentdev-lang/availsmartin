@@ -3,17 +3,21 @@ from pathlib import Path
 import re
 
 from django.conf import settings
+from django.contrib.auth.tokens import default_token_generator
+from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.http import HttpResponse
 from django.template.loader import get_template
-from django.test import Client, RequestFactory, TestCase
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import clear_url_caches, reverse
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 
 from accounts.models import User
 from availsmart.middleware import DualSessionMiddleware, is_admin_portal_path
 from availsmart.urlconf_loader import _URLCONF_CACHE, _URLCONF_LOCK, sync_root_urlconf
-from dashboard.models import AdminPortalConfig, AdminPortalSlugHistory
+from dashboard.models import AdminPortalConfig, AdminPortalSlugHistory, AdminLoginAttempt
 
 
 class DynamicAdminPortalURLTests(TestCase):
@@ -345,3 +349,119 @@ class DynamicAdminPortalURLTests(TestCase):
         profile_res = customer_client.get('/accounts/profile/')
         self.assertEqual(profile_res.status_code, 200)
         self.assertEqual(profile_res.content.decode().count('data-password-toggle-btn'), 3)
+
+    @override_settings(
+        DEBUG=False,
+        ALLOWED_HOSTS=['availsmart.in', 'testserver', 'localhost', '127.0.0.1'],
+        SECURE_SSL_REDIRECT=False,
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    )
+    def test_forgot_password_blocks_staff_and_never_exposes_reset_link_in_production(self):
+        mail.outbox.clear()
+
+        # 1. Customer forgot-password in production must NOT leak reset link in HTML
+        cust_res = self.client.post('/accounts/forgot-password/', {'email': self.customer.email})
+        self.assertEqual(cust_res.status_code, 200)
+        self.assertNotContains(cust_res, 'Click to Reset Password')
+        self.assertNotContains(cust_res, '/accounts/reset-password/')
+        self.assertEqual(len(mail.outbox), 1)
+
+        # 2. Superuser email on public forgot-password sends ZERO emails and exposes ZERO reset links
+        mail.outbox.clear()
+        admin_res = self.client.post('/accounts/forgot-password/', {'email': self.superuser.email})
+        self.assertEqual(admin_res.status_code, 200)
+        self.assertNotContains(admin_res, 'Click to Reset Password')
+        self.assertNotContains(admin_res, '/accounts/reset-password/')
+        self.assertEqual(len(mail.outbox), 0)
+
+        # 3. Direct reset_password endpoint also refuses staff/superuser tokens
+        uidb64 = urlsafe_base64_encode(force_bytes(self.superuser.pk))
+        token = default_token_generator.make_token(self.superuser)
+        reset_res = self.client.get(f'/accounts/reset-password/{uidb64}/{token}/')
+        self.assertRedirects(reset_res, '/accounts/login/')
+
+    @override_settings(ENABLE_DJANGO_ADMIN=False)
+    def test_django_admin_disabled_and_hidden_from_robots(self):
+        robots_txt = self.client.get('/robots.txt').content.decode()
+        self.assertNotIn('/django-admin/', robots_txt)
+        self.assertEqual(self.client.get('/django-admin/').status_code, 404)
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_admin_login_lockout_cannot_be_bypassed_by_dropping_cookies(self):
+        mail.outbox.clear()
+        attacker_ip = '198.51.100.77'
+
+        # Simulate stateless Raspberry Pi bot using a fresh cookie-less Client on every attempt
+        for i in range(4):
+            bot = Client()
+            res = bot.post(
+                '/benzo/login/',
+                {'email': self.superuser.email, 'password': f'WrongPass{i}'},
+                REMOTE_ADDR=attacker_ip,
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertContains(res, 'Invalid administrative credentials')
+
+        # 5th failed attempt triggers DB lockout (429) and dispatches security alert
+        bot5 = Client()
+        res5 = bot5.post(
+            '/benzo/login/',
+            {'email': self.superuser.email, 'password': 'WrongPass4'},
+            REMOTE_ADDR=attacker_ip,
+        )
+        self.assertEqual(res5.status_code, 429)
+        self.assertContains(res5, 'Portal locked', status_code=429)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(self.superuser.email, mail.outbox[0].to)
+
+        # 6th attempt from same IP with brand-new Client & even CORRECT password stays locked (429)
+        bot6 = Client()
+        res6 = bot6.post(
+            '/benzo/login/',
+            {'email': self.superuser.email, 'password': self.password},
+            REMOTE_ADDR=attacker_ip,
+        )
+        self.assertEqual(res6.status_code, 429)
+
+        # Different legitimate IP is unaffected and can sign in
+        legit = Client()
+        legit_res = legit.post(
+            '/benzo/login/',
+            {'email': self.superuser.email, 'password': self.password},
+            REMOTE_ADDR='203.0.113.99',
+        )
+        self.assertRedirects(legit_res, '/benzo/')
+
+    def test_xff_spoofing_rightmost_proxy_ip_prevents_bypass(self):
+        real_ip = '198.51.100.88'
+        for i in range(5):
+            bot = Client()
+            res = bot.post(
+                '/benzo/login/',
+                {'email': self.superuser.email, 'password': f'Guess{i}'},
+                HTTP_X_FORWARDED_FOR=f'1.1.1.{i + 1}, {real_ip}',
+                REMOTE_ADDR='127.0.0.1',
+            )
+        self.assertEqual(res.status_code, 429)
+        self.assertTrue(AdminLoginAttempt.objects.filter(ip_address=real_ip, locked_until__isnull=False).exists())
+
+    def test_change_password_terminates_session_after_five_wrong_current_passwords(self):
+        self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
+
+        for i in range(4):
+            res = self.client.post('/benzo/portal-settings/', {
+                'action': 'change_password',
+                'old_password': f'BadCurrent{i}',
+                'new_password1': 'StrongNew#2026',
+                'new_password2': 'StrongNew#2026',
+            })
+            self.assertEqual(res.status_code, 200)
+
+        res5 = self.client.post('/benzo/portal-settings/', {
+            'action': 'change_password',
+            'old_password': 'BadCurrent4',
+            'new_password1': 'StrongNew#2026',
+            'new_password2': 'StrongNew#2026',
+        })
+        self.assertRedirects(res5, '/benzo/login/')
+        self.assertRedirects(self.client.get('/benzo/portal-settings/'), '/benzo/login/?next=/benzo/portal-settings/')

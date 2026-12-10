@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import AdminPortalConfig, AdminPortalSlugHistory
+from .models import AdminPortalConfig, AdminPortalSlugHistory, AdminLoginAttempt
 
 
 @admin.register(AdminPortalConfig)
@@ -18,3 +18,9 @@ class AdminPortalSlugHistoryAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(AdminLoginAttempt)
+class AdminLoginAttemptAdmin(admin.ModelAdmin):
+    list_display = ('ip_address', 'email', 'failed_attempts', 'locked_until', 'last_attempt_at')
+    readonly_fields = ('ip_address', 'email', 'failed_attempts', 'locked_until', 'last_attempt_at')

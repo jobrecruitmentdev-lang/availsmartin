@@ -291,11 +291,22 @@ def forgot_password_view(request):
         return redirect('/')
 
     sent = False
+    is_local_console = (
+        settings.DEBUG
+        and 'console' in getattr(settings, 'EMAIL_BACKEND', '').lower()
+    )
+
     if request.method == 'POST':
         form = ForgotPasswordForm(request.POST)
         if form.is_valid():
             email = form.cleaned_data['email'].strip().lower()
-            user = User.objects.filter(email=email, is_active=True).first()
+            # Never allow staff/superuser accounts to reset passwords via public storefront flow
+            user = User.objects.filter(
+                email=email,
+                is_active=True,
+                is_staff=False,
+                is_superuser=False,
+            ).first()
             if user:
                 token = default_token_generator.make_token(user)
                 uidb64 = urlsafe_base64_encode(force_bytes(user.pk))
@@ -311,13 +322,14 @@ def forgot_password_view(request):
                     [user.email],
                     fail_silently=False,
                 )
-                request.session['last_reset_url'] = reset_url
+                if is_local_console:
+                    request.session['last_reset_url'] = reset_url
             sent = True
             messages.success(request, "If an account with that email exists, we have sent instructions to reset your password.")
     else:
         form = ForgotPasswordForm()
 
-    demo_reset_url = request.session.pop('last_reset_url', None)
+    demo_reset_url = request.session.pop('last_reset_url', None) if is_local_console else None
     return render(request, 'accounts/forgot_password.html', {'form': form, 'sent': sent, 'demo_reset_url': demo_reset_url})
 
 
@@ -327,7 +339,7 @@ def reset_password_view(request, uidb64, token):
 
     try:
         uid = force_str(urlsafe_base64_decode(uidb64))
-        user = User.objects.get(pk=uid, is_active=True)
+        user = User.objects.get(pk=uid, is_active=True, is_staff=False, is_superuser=False)
     except (TypeError, ValueError, OverflowError, User.DoesNotExist):
         user = None
 

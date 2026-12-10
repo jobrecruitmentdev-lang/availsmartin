@@ -70,3 +70,29 @@ class AdminPortalSlugHistory(models.Model):
 
     def __str__(self):
         return f"/{self.old_slug}/ -> /{self.new_slug}/ ({self.changed_at:%Y-%m-%d %H:%M})"
+
+
+class AdminLoginAttempt(models.Model):
+    """
+    Database-backed rate limiter for admin portal logins, keyed by client IP and
+    attempted email so stateless scripts cannot bypass lockouts by clearing cookies.
+    """
+
+    ip_address = models.CharField(max_length=45, db_index=True)
+    email = models.CharField(max_length=254, db_index=True)
+    failed_attempts = models.PositiveIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_attempt_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Admin Login Attempt'
+        verbose_name_plural = 'Admin Login Attempts'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['ip_address', 'email'],
+                name='uniq_admin_login_attempt_ip_email',
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.ip_address} ({self.email}) - {self.failed_attempts} failed"

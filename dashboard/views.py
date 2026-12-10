@@ -35,6 +35,12 @@ from .portal_config import (
     get_active_admin_slug,
     update_admin_portal_slug,
 )
+from .security import (
+    check_admin_login_lockout,
+    clear_admin_login_failures,
+    get_trusted_client_ip,
+    record_admin_login_failure,
+)
 
 
 def is_staff_or_superuser(user):
@@ -58,10 +64,7 @@ def admin_required(view_func):
 
 
 def _get_client_ip(request):
-    forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR', '')
-    if forwarded_for:
-        return forwarded_for.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR')
+    return get_trusted_client_ip(request)
 
 
 # ==========================================
@@ -71,13 +74,17 @@ def admin_login_view(request):
     if is_staff_or_superuser(request.user):
         return redirect('dashboard:index')
 
-    session = request.session
-    now = time.time()
-    lockout_until = session.get('admin_lockout_until', 0)
-    if now < lockout_until:
-        remaining = int(lockout_until - now)
+    client_ip = get_trusted_client_ip(request)
+    submitted_email = (request.POST.get('email', '') if request.method == 'POST' else '').strip().lower()
+    is_locked, remaining = check_admin_login_lockout(client_ip, submitted_email)
+    if is_locked:
         messages.error(request, f"Admin portal locked due to repeated failed attempts. Please wait {remaining} seconds.")
-        return render(request, 'dashboard/login.html', {'form': AdminLoginForm(), 'is_locked': True, 'remaining': remaining})
+        return render(
+            request,
+            'dashboard/login.html',
+            {'form': AdminLoginForm(), 'is_locked': True, 'remaining': remaining},
+            status=429,
+        )
 
     if request.method == 'POST':
         form = AdminLoginForm(request.POST)
@@ -88,13 +95,16 @@ def admin_login_view(request):
             user = authenticate(request, email=email, password=password)
             if user is not None:
                 if not (user.is_staff or user.is_superuser):
+                    record_admin_login_failure(client_ip, email)
                     messages.error(request, "Access Denied: You do not have staff administrator privileges.")
                 elif not user.is_active:
+                    record_admin_login_failure(client_ip, email)
                     messages.error(request, "This administrator account is disabled.")
                 else:
                     login(request, user)
-                    session.pop('admin_attempts', None)
-                    session.pop('admin_lockout_until', None)
+                    clear_admin_login_failures(client_ip, email)
+                    request.session.pop('admin_attempts', None)
+                    request.session.pop('admin_lockout_until', None)
                     messages.success(request, f"Welcome to the AvailSmart Admin Portal, {user.name}!")
                     next_url = request.GET.get('next')
                     active_slug = getattr(request, 'admin_portal_slug', None) or get_active_admin_slug()
@@ -113,14 +123,19 @@ def admin_login_view(request):
                     )
                     return redirect(next_url if is_safe_next else 'dashboard:index')
             else:
-                attempts = session.get('admin_attempts', 0) + 1
-                session['admin_attempts'] = attempts
-                if attempts >= 5:
-                    session['admin_lockout_until'] = now + 300
-                    session['admin_attempts'] = 0
-                    messages.error(request, "Too many failed admin login attempts. Portal locked for 5 minutes.")
-                else:
-                    messages.error(request, f"Invalid administrative credentials. Attempt {attempts}/5.")
+                newly_locked, lockout_seconds = record_admin_login_failure(client_ip, email)
+                if newly_locked:
+                    messages.error(
+                        request,
+                        f"Too many failed admin login attempts. Portal locked for {lockout_seconds // 60} minutes.",
+                    )
+                    return render(
+                        request,
+                        'dashboard/login.html',
+                        {'form': AdminLoginForm(), 'is_locked': True, 'remaining': lockout_seconds},
+                        status=429,
+                    )
+                messages.error(request, "Invalid administrative credentials.")
     else:
         form = AdminLoginForm()
 
@@ -991,6 +1006,7 @@ def portal_settings_view(request):
             password_form = AdminPasswordChangeForm(user=request.user, data=request.POST)
             if password_form.is_valid():
                 updated_user = password_form.save()
+                request.session.pop('admin_pw_change_attempts', None)
                 # Keep current admin logged in while invalidating any older sessions/devices
                 update_session_auth_hash(request, updated_user)
                 request.session.cycle_key()
@@ -999,6 +1015,16 @@ def portal_settings_view(request):
                     "Admin password updated and encrypted successfully. Other active sessions have been signed out."
                 )
                 return redirect('dashboard:portal_settings')
+            elif 'old_password' in password_form.errors:
+                pw_attempts = request.session.get('admin_pw_change_attempts', 0) + 1
+                request.session['admin_pw_change_attempts'] = pw_attempts
+                if pw_attempts >= 5:
+                    logout(request)
+                    messages.error(
+                        request,
+                        "Admin session terminated after 5 incorrect current password attempts."
+                    )
+                    return redirect('dashboard:login')
 
         elif action == 'update_url':
             if not is_super:
