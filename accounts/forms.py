@@ -8,7 +8,7 @@ class UserRegistrationForm(forms.ModelForm):
     password = forms.CharField(
         widget=forms.PasswordInput(attrs={
             'placeholder': 'Enter secure password (min 6 characters)',
-            'class': 'w-full px-4 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
+            'class': 'w-full pl-4 pr-12 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
             'autocomplete': 'new-password'
         }),
         min_length=6,
@@ -17,7 +17,7 @@ class UserRegistrationForm(forms.ModelForm):
     confirm_password = forms.CharField(
         widget=forms.PasswordInput(attrs={
             'placeholder': 'Confirm your password',
-            'class': 'w-full px-4 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
+            'class': 'w-full pl-4 pr-12 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
             'autocomplete': 'new-password'
         })
     )
@@ -81,7 +81,7 @@ class UserLoginForm(forms.Form):
     password = forms.CharField(
         widget=forms.PasswordInput(attrs={
             'placeholder': 'Enter your password',
-            'class': 'w-full px-4 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
+            'class': 'w-full pl-4 pr-12 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
             'autocomplete': 'current-password'
         })
     )
@@ -105,7 +105,7 @@ class AdminLoginForm(forms.Form):
     password = forms.CharField(
         widget=forms.PasswordInput(attrs={
             'placeholder': 'Enter admin password',
-            'class': 'w-full px-4 py-3 bg-white/90 border border-emerald-dark/30 rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
+            'class': 'w-full pl-4 pr-12 py-3 bg-white/90 border border-emerald-dark/30 rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
             'autocomplete': 'current-password'
         })
     )
@@ -125,7 +125,7 @@ class ResetPasswordForm(forms.Form):
     new_password = forms.CharField(
         widget=forms.PasswordInput(attrs={
             'placeholder': 'Enter new password (min 6 characters)',
-            'class': 'w-full px-4 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
+            'class': 'w-full pl-4 pr-12 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
             'autocomplete': 'new-password'
         }),
         min_length=6
@@ -133,7 +133,7 @@ class ResetPasswordForm(forms.Form):
     confirm_password = forms.CharField(
         widget=forms.PasswordInput(attrs={
             'placeholder': 'Confirm new password',
-            'class': 'w-full px-4 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
+            'class': 'w-full pl-4 pr-12 py-3 bg-white border border-emerald-border rounded-full text-textMain placeholder-textMuted/60 focus:outline-none focus:ring-2 focus:ring-emerald focus:border-transparent text-sm transition',
             'autocomplete': 'new-password'
         })
     )

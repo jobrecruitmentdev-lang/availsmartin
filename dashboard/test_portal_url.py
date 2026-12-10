@@ -228,16 +228,39 @@ class DynamicAdminPortalURLTests(TestCase):
             call_command('admin_url', set='static', stdout=StringIO())
 
     def test_all_dashboard_templates_compile_without_multiline_tags(self):
-        dashboard_tpl_dir = Path(settings.BASE_DIR) / 'templates' / 'dashboard'
         multiline_tag_re = re.compile(r'\{[%\{][^%\}]*\n[^%\}]*[%\}]\}')
+        for folder in ('dashboard', 'accounts'):
+            tpl_dir = Path(settings.BASE_DIR) / 'templates' / folder
+            for tpl_path in sorted(tpl_dir.rglob('*.html')):
+                rel_name = tpl_path.relative_to(Path(settings.BASE_DIR) / 'templates').as_posix()
+                content = tpl_path.read_text(encoding='utf-8')
+                match = multiline_tag_re.search(content)
+                self.assertIsNone(
+                    match,
+                    f"Multiline Django tag found in {rel_name}: {match.group(0) if match else ''!r}",
+                )
+                compiled = get_template(rel_name)
+                self.assertIsNotNone(compiled)
 
-        for tpl_path in sorted(dashboard_tpl_dir.rglob('*.html')):
-            rel_name = tpl_path.relative_to(Path(settings.BASE_DIR) / 'templates').as_posix()
-            content = tpl_path.read_text(encoding='utf-8')
-            match = multiline_tag_re.search(content)
-            self.assertIsNone(
-                match,
-                f"Multiline Django tag found in {rel_name}: {match.group(0) if match else ''!r}",
-            )
-            compiled = get_template(rel_name)
-            self.assertIsNotNone(compiled)
+    def test_password_visibility_toggle_rendered_across_auth_pages(self):
+        admin_login = self.client.get('/benzo/login/')
+        self.assertEqual(admin_login.status_code, 200)
+        self.assertContains(admin_login, 'data-password-toggle')
+        self.assertContains(admin_login, 'data-password-toggle-btn')
+        self.assertContains(admin_login, 'password-toggle.js')
+        self.assertContains(admin_login, 'pr-12')
+
+        user_login = self.client.get('/accounts/login/')
+        self.assertEqual(user_login.status_code, 200)
+        self.assertContains(user_login, 'data-password-toggle')
+        self.assertContains(user_login, 'password-toggle.js')
+
+        user_reg = self.client.get('/accounts/register/')
+        self.assertEqual(user_reg.status_code, 200)
+        self.assertEqual(user_reg.content.decode().count('data-password-toggle-btn'), 2)
+
+        customer_client = Client()
+        customer_client.post('/accounts/login/', {'email': self.customer.email, 'password': self.password})
+        profile_res = customer_client.get('/accounts/profile/')
+        self.assertEqual(profile_res.status_code, 200)
+        self.assertEqual(profile_res.content.decode().count('data-password-toggle-btn'), 3)

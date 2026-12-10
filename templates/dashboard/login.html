@@ -44,7 +44,8 @@
     </script>
 
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="{% static 'css/custom.css' %}">
+    <link rel="stylesheet" href="{% static 'css/custom.css' %}?v=pw_toggle1">
+    <script defer src="{% static 'js/password-toggle.js' %}?v=pw_toggle1"></script>
 </head>
 <body class="bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#065F46] min-h-full flex items-center justify-center p-4">
 
@@ -97,7 +98,10 @@
 
             <div>
                 <label class="block text-xs font-bold text-textMain uppercase tracking-wider mb-1.5">Admin Security Password</label>
-                {{ form.password }}
+                <div class="relative" data-password-toggle>
+                    {{ form.password }}
+                    {% include 'includes/password_toggle_button.html' %}
+                </div>
                 {% if form.password.errors %}
                     <p class="text-xs text-red-600 mt-1 pl-3 font-medium">{{ form.password.errors.0 }}</p>
                 {% endif %}

@@ -175,6 +175,12 @@ body {
   outline-offset: 2px;
 }
 
+/* Hide browser-native Edge/IE password reveal & clear controls so custom toggle never overlaps */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}
+
 /* Line clamp helpers */
 .line-clamp-1 {
   display: -webkit-box;

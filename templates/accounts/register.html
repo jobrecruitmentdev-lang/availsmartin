@@ -68,7 +68,10 @@
             <!-- Password -->
             <div>
                 <label class="block text-xs uppercase tracking-wider text-[#5C564B] font-medium mb-1.5">Password</label>
-                {{ form.password }}
+                <div class="relative" data-password-toggle>
+                    {{ form.password }}
+                    {% include 'includes/password_toggle_button.html' %}
+                </div>
                 {% if form.password.errors %}
                     <p class="text-xs text-red-600 mt-1 pl-1">{{ form.password.errors.0 }}</p>
                 {% endif %}
@@ -77,7 +80,10 @@
             <!-- Confirm Password -->
             <div>
                 <label class="block text-xs uppercase tracking-wider text-[#5C564B] font-medium mb-1.5">Confirm Password</label>
-                {{ form.confirm_password }}
+                <div class="relative" data-password-toggle>
+                    {{ form.confirm_password }}
+                    {% include 'includes/password_toggle_button.html' %}
+                </div>
                 {% if form.confirm_password.errors %}
                     <p class="text-xs text-red-600 mt-1 pl-1">{{ form.confirm_password.errors.0 }}</p>
                 {% endif %}
