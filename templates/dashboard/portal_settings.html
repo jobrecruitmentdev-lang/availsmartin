@@ -28,9 +28,9 @@
     <!-- Top Header & Back Link -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-            <h2 class="text-xl font-bold text-emerald-dark tracking-tight">Change Admin Portal URL</h2>
+            <h2 class="text-xl font-bold text-emerald-dark tracking-tight">Access &amp; Security Settings</h2>
             <p class="text-xs text-textMuted mt-0.5">
-                Switch the admin dashboard entry URL immediately without editing code or restarting the server.
+                Manage your admin login password and{% if request.user.is_superuser %} switch the secret portal entry URL{% endif %} securely.
             </p>
         </div>
         <a href="{% url 'dashboard:index' %}" class="text-xs font-semibold text-textMuted hover:text-emerald transition">
@@ -38,6 +38,7 @@
         </a>
     </div>
 
+    {% if request.user.is_superuser %}
     <!-- Active URL Status Banner -->
     <div class="bg-white rounded-3xl border border-emerald-border/70 shadow-soft p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div class="space-y-1.5">
@@ -64,11 +65,17 @@
         </button>
     </div>
 
-    <!-- Update URL Form (Combined Inline URL Bar - zero password inputs to avoid browser autofill) -->
+    <!-- Card 1: Update URL Form (Combined Inline URL Bar - zero password inputs to avoid browser autofill) -->
     <div class="bg-white rounded-3xl border border-emerald-border/80 shadow-soft p-6 sm:p-8">
+        <div class="mb-5 pb-4 border-b border-emerald-border/40">
+            <h3 class="text-base font-bold text-emerald-dark">Change Admin Portal URL</h3>
+            <p class="text-xs text-textMuted mt-0.5">Switch the admin dashboard entry URL immediately without editing code or restarting the server.</p>
+        </div>
+
         <form method="POST" autocomplete="off" class="space-y-5"
               onsubmit="return confirm('Switch admin portal URL immediately? The current URL /{{ active_slug }}/ will stop working and return 404.');">
             {% csrf_token %}
+            <input type="hidden" name="action" value="update_url">
 
             {% if form.non_field_errors %}
             <div class="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 space-y-1">
@@ -151,7 +158,93 @@
             </div>
         </form>
     </div>
+    {% endif %}
 
+    <!-- Card 2: Change Admin Login Password (Completely separate form to prevent Chrome URL-bar autofill) -->
+    <div id="change-password-card" class="bg-white rounded-3xl border border-emerald-border/80 shadow-soft p-6 sm:p-8">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-emerald-border/40">
+            <div>
+                <h3 class="text-base font-bold text-emerald-dark">Change Admin Login Password</h3>
+                <p class="text-xs text-textMuted mt-0.5">
+                    Updates your database password immediately with PBKDF2-SHA256 encryption and signs out other sessions.
+                </p>
+            </div>
+            <span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-page border border-emerald-border/70 text-xs font-mono font-semibold text-emerald-dark shrink-0">
+                <span class="w-2 h-2 rounded-full bg-emerald"></span>
+                {{ request.user.email }}
+            </span>
+        </div>
+
+        <form method="POST" class="space-y-5">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="change_password">
+
+            {% if password_form.non_field_errors %}
+            <div class="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 space-y-1">
+                {% for err in password_form.non_field_errors %}
+                <p>{{ err }}</p>
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            <div>
+                <label for="{{ password_form.old_password.id_for_label }}"
+                    class="block text-xs font-bold text-textMain uppercase tracking-wider mb-1.5">
+                    Current Admin Password *
+                </label>
+                <div class="relative" data-password-toggle>
+                    {{ password_form.old_password }}
+                    {% include 'includes/password_toggle_button.html' %}
+                </div>
+                {% if password_form.old_password.errors %}
+                <p class="text-xs text-red-600 mt-1.5 font-semibold">{{ password_form.old_password.errors.0 }}</p>
+                {% endif %}
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                    <label for="{{ password_form.new_password1.id_for_label }}"
+                        class="block text-xs font-bold text-textMain uppercase tracking-wider mb-1.5">
+                        New Admin Password *
+                    </label>
+                    <div class="relative" data-password-toggle>
+                        {{ password_form.new_password1 }}
+                        {% include 'includes/password_toggle_button.html' %}
+                    </div>
+                    {% if password_form.new_password1.errors %}
+                    <p class="text-xs text-red-600 mt-1.5 font-semibold">{{ password_form.new_password1.errors.0 }}</p>
+                    {% endif %}
+                </div>
+
+                <div>
+                    <label for="{{ password_form.new_password2.id_for_label }}"
+                        class="block text-xs font-bold text-textMain uppercase tracking-wider mb-1.5">
+                        Confirm New Password *
+                    </label>
+                    <div class="relative" data-password-toggle>
+                        {{ password_form.new_password2 }}
+                        {% include 'includes/password_toggle_button.html' %}
+                    </div>
+                    {% if password_form.new_password2.errors %}
+                    <p class="text-xs text-red-600 mt-1.5 font-semibold">{{ password_form.new_password2.errors.0 }}</p>
+                    {% endif %}
+                </div>
+            </div>
+
+            <p class="text-[11px] text-textMuted">
+                Minimum 6 characters. Avoid common words, all-numeric passwords, or parts of your email/name.
+            </p>
+
+            <div class="pt-3 border-t border-emerald-border/60 flex items-center justify-end gap-3">
+                <button type="submit"
+                    class="px-6 py-2.5 rounded-full bg-emerald hover:bg-emerald-hover text-white text-xs font-bold shadow-md shadow-emerald/20 transition active:scale-95">
+                    Update Admin Password
+                </button>
+            </div>
+        </form>
+    </div>
+
+    {% if request.user.is_superuser %}
     <!-- Reserved Paths Reference -->
     <div class="bg-white rounded-3xl border border-emerald-border/70 shadow-soft p-6 sm:p-7 space-y-3">
         <h3 class="text-sm font-bold text-emerald-dark">Protected / Reserved Storefront &amp; Server Paths</h3>
@@ -204,6 +297,7 @@
         </div>
         {% endif %}
     </div>
+    {% endif %}
 
 </div>
 {% endblock %}

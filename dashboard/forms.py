@@ -1,4 +1,5 @@
 from django import forms
+from django.contrib.auth.forms import PasswordChangeForm
 from catalog.models import Category, Brand, Product, Banner
 from cart.models import Coupon
 from .portal_config import normalize_and_validate_admin_slug
@@ -20,32 +21,6 @@ class CategoryForm(forms.ModelForm):
             'sort_order': forms.NumberInput(attrs={'class': INPUT_CLASSES, 'min': 0}),
             'is_active': forms.CheckboxInput(attrs={'class': CHECKBOX_CLASSES}),
         }
-
-
-class PortalSettingsForm(forms.Form):
-    admin_slug = forms.CharField(
-        max_length=128,
-        label="Admin Portal URL",
-        widget=forms.TextInput(attrs={
-            'class': INPUT_CLASSES + ' font-mono lowercase',
-            'placeholder': 'access',
-            'autocomplete': 'off',
-            'autocapitalize': 'none',
-            'spellcheck': 'false',
-            'data-1p-ignore': 'true',
-            'data-lpignore': 'true',
-        }),
-    )
-
-    def __init__(self, *args, current_slug='', **kwargs):
-        super().__init__(*args, **kwargs)
-        self.current_slug = current_slug
-
-    def clean_admin_slug(self):
-        cleaned = normalize_and_validate_admin_slug(self.cleaned_data.get('admin_slug'))
-        if self.current_slug and cleaned == self.current_slug:
-            raise forms.ValidationError(f"/{cleaned}/ is already the active admin portal URL.")
-        return cleaned
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -156,3 +131,39 @@ class PortalSettingsForm(forms.Form):
         if self.current_slug and cleaned == self.current_slug:
             raise forms.ValidationError(f"/{cleaned}/ is already the active admin portal URL.")
         return cleaned
+
+
+class AdminPasswordChangeForm(PasswordChangeForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        pw_classes = (
+            "w-full pl-4 pr-12 py-2.5 bg-white border border-emerald-border rounded-xl "
+            "text-textMain text-sm focus:outline-none focus:ring-2 focus:ring-emerald "
+            "focus:border-transparent transition"
+        )
+        self.fields['old_password'].label = "Current Admin Password"
+        self.fields['old_password'].widget.attrs.update({
+            'class': pw_classes,
+            'placeholder': 'Enter current password',
+            'autocomplete': 'current-password',
+        })
+        self.fields['new_password1'].label = "New Admin Password"
+        self.fields['new_password1'].widget.attrs.update({
+            'class': pw_classes,
+            'placeholder': 'Enter new strong password (min 6 chars)',
+            'autocomplete': 'new-password',
+        })
+        self.fields['new_password2'].label = "Confirm New Password"
+        self.fields['new_password2'].widget.attrs.update({
+            'class': pw_classes,
+            'placeholder': 'Re-enter new password',
+            'autocomplete': 'new-password',
+        })
+
+    def clean(self):
+        cleaned_data = super().clean()
+        old_pw = cleaned_data.get('old_password')
+        new_pw = cleaned_data.get('new_password2')
+        if old_pw and new_pw and old_pw == new_pw:
+            self.add_error('new_password1', "New password must be different from your current password.")
+        return cleaned_data

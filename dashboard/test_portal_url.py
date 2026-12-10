@@ -69,7 +69,7 @@ class DynamicAdminPortalURLTests(TestCase):
         self.assertNotIn('/benzo/', robots_text)
         self.assertNotIn('/access/', robots_text)
 
-    def test_portal_settings_page_has_no_password_inputs_and_shows_dashboard_quick_link(self):
+    def test_portal_settings_page_separates_url_form_from_password_form_and_loads_eye_toggle(self):
         self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
 
         dash_res = self.client.get('/benzo/')
@@ -79,8 +79,20 @@ class DynamicAdminPortalURLTests(TestCase):
 
         settings_res = self.client.get('/benzo/portal-settings/')
         self.assertEqual(settings_res.status_code, 200)
-        self.assertNotContains(settings_res, 'type="password"')
+        html = settings_res.content.decode()
+        self.assertIn('password-toggle.js', html)
+        self.assertEqual(html.count('data-password-toggle-btn'), 3)
+
+        # Ensure the URL update <form> stays completely free of password inputs (prevents Chrome autofill)
+        url_form_match = re.search(
+            r'<form[^>]*>.*?<input type="hidden" name="action" value="update_url">.*?</form>',
+            html,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(url_form_match)
+        self.assertNotIn('type="password"', url_form_match.group(0))
         self.assertContains(settings_res, 'Save &amp; Switch Admin URL')
+        self.assertContains(settings_res, 'Update Admin Password')
 
     def test_switch_url_to_access_disables_old_benzo_immediately(self):
         login_res = self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
@@ -197,20 +209,89 @@ class DynamicAdminPortalURLTests(TestCase):
             self.assertEqual(res.status_code, 200, f"Slug {bad!r} should fail validation")
             self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
 
-    def test_non_superuser_staff_cannot_access_or_change_portal_url(self):
+    def test_non_superuser_staff_can_change_own_password_but_cannot_change_portal_url(self):
         staff_client = Client()
         self._login_portal(staff_client, 'benzo', self.staff_user.email, self.password)
 
         dash_res = staff_client.get('/benzo/')
         self.assertEqual(dash_res.status_code, 200)
-        self.assertNotContains(dash_res, '/benzo/portal-settings/')
+        self.assertContains(dash_res, 'Change Password')
 
         get_res = staff_client.get('/benzo/portal-settings/')
-        self.assertRedirects(get_res, '/benzo/')
+        self.assertEqual(get_res.status_code, 200)
+        self.assertContains(get_res, 'Change Admin Login Password')
+        self.assertNotContains(get_res, 'Change Admin Portal URL')
 
-        post_res = staff_client.post('/benzo/portal-settings/', {'admin_slug': 'hacked'})
+        post_res = staff_client.post('/benzo/portal-settings/', {'action': 'update_url', 'admin_slug': 'hacked'})
         self.assertRedirects(post_res, '/benzo/')
         self.assertEqual(AdminPortalConfig.objects.get(pk=1).admin_slug, 'benzo')
+
+        new_staff_pw = 'StaffStrong#2026'
+        pw_res = staff_client.post('/benzo/portal-settings/', {
+            'action': 'change_password',
+            'old_password': self.password,
+            'new_password1': new_staff_pw,
+            'new_password2': new_staff_pw,
+        })
+        self.assertRedirects(pw_res, '/benzo/portal-settings/')
+        self.staff_user.refresh_from_db()
+        self.assertTrue(self.staff_user.check_password(new_staff_pw))
+
+    def test_admin_password_change_encrypts_in_db_keeps_current_session_and_invalidates_other_session(self):
+        # Simulate two separate logged-in sessions for the same admin
+        client_a = Client()
+        client_b = Client()
+        self._login_portal(client_a, 'benzo', self.superuser.email, self.password)
+        self._login_portal(client_b, 'benzo', self.superuser.email, self.password)
+        self.assertEqual(client_b.get('/benzo/').status_code, 200)
+
+        new_pw = 'AvailsVault#9988'
+        res = client_a.post('/benzo/portal-settings/', {
+            'action': 'change_password',
+            'old_password': self.password,
+            'new_password1': new_pw,
+            'new_password2': new_pw,
+        })
+        self.assertRedirects(res, '/benzo/portal-settings/')
+
+        # DB must store PBKDF2-SHA256 hash (not plaintext) and validate new password only
+        self.superuser.refresh_from_db()
+        self.assertTrue(self.superuser.password.startswith('pbkdf2_sha256$'))
+        self.assertNotIn(new_pw, self.superuser.password)
+        self.assertTrue(self.superuser.check_password(new_pw))
+        self.assertFalse(self.superuser.check_password(self.password))
+
+        # Current session stays logged in via update_session_auth_hash
+        self.assertEqual(client_a.get('/benzo/').status_code, 200)
+
+        # Older session on Client B must be automatically invalidated
+        self.assertRedirects(client_b.get('/benzo/'), '/benzo/login/?next=/benzo/')
+
+        # Fresh login: old password rejected, new password accepted
+        fresh_client = Client()
+        bad_login = self._login_portal(fresh_client, 'benzo', self.superuser.email, self.password)
+        self.assertEqual(bad_login.status_code, 200)
+        self.assertContains(bad_login, 'Invalid administrative credentials')
+
+        good_login = self._login_portal(fresh_client, 'benzo', self.superuser.email, new_pw)
+        self.assertRedirects(good_login, '/benzo/')
+
+    def test_admin_password_change_validation_rejects_bad_inputs(self):
+        self._login_portal(self.client, 'benzo', self.superuser.email, self.password)
+
+        invalid_payloads = [
+            {'old_password': 'WrongPassword!', 'new_password1': 'Strong#2026', 'new_password2': 'Strong#2026'},
+            {'old_password': self.password, 'new_password1': 'Strong#2026', 'new_password2': 'Mismatch#2026'},
+            {'old_password': self.password, 'new_password1': self.password, 'new_password2': self.password},
+            {'old_password': self.password, 'new_password1': '123456', 'new_password2': '123456'},
+            {'old_password': self.password, 'new_password1': 'password', 'new_password2': 'password'},
+        ]
+        for payload in invalid_payloads:
+            payload['action'] = 'change_password'
+            res = self.client.post('/benzo/portal-settings/', payload)
+            self.assertEqual(res.status_code, 200)
+            self.superuser.refresh_from_db()
+            self.assertTrue(self.superuser.check_password(self.password))
 
     def test_management_command_show_and_set(self):
         out = StringIO()

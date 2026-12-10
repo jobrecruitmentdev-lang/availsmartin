@@ -152,7 +152,7 @@
     </div>
 
     {% if request.user.is_superuser %}
-    <!-- Portal Entry Path Quick Bar -->
+    <!-- Portal Security Quick Bar -->
     <div class="bg-white rounded-2xl border border-emerald-border/60 shadow-soft px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="flex items-center gap-3 text-xs">
             <span class="w-8 h-8 rounded-xl bg-mint-tint border border-emerald-border/60 text-emerald flex items-center justify-center shrink-0">
@@ -165,7 +165,7 @@
         </div>
         <a href="{% url 'dashboard:portal_settings' %}"
             class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-mint-tint hover:bg-mint-soft text-emerald-dark text-xs font-bold border border-emerald-border transition shrink-0">
-            <span>Change Admin URL</span>
+            <span>Change Admin URL &amp; Password</span>
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
         </a>
     </div>

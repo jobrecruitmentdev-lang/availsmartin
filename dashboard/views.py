@@ -3,7 +3,7 @@ import json
 from decimal import Decimal
 from functools import wraps
 from django.shortcuts import render, redirect, get_object_or_404
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.views import redirect_to_login
 from django.contrib import messages
 from django.core.exceptions import ValidationError
@@ -25,7 +25,10 @@ from catalog.models import (
 )
 from cart.models import Coupon
 from orders.models import Order, OrderItem, Payment
-from .forms import CategoryForm, BrandForm, ProductBaseForm, CouponForm, BannerForm, PortalSettingsForm
+from .forms import (
+    CategoryForm, BrandForm, ProductBaseForm, CouponForm, BannerForm,
+    PortalSettingsForm, AdminPasswordChangeForm,
+)
 from .models import AdminPortalConfig, AdminPortalSlugHistory
 from .portal_config import (
     RESERVED_ADMIN_SLUGS,
@@ -970,53 +973,72 @@ def banner_delete(request, pk):
 
 
 # ==========================================
-# PORTAL SECURITY & DYNAMIC URL SETTINGS
+# PORTAL SECURITY, URL & PASSWORD SETTINGS
 # ==========================================
 @admin_required
 def portal_settings_view(request):
-    if not request.user.is_superuser:
-        messages.error(request, "Only Super Administrators can change the admin portal URL.")
-        return redirect('dashboard:index')
-
     config = AdminPortalConfig.get_solo()
     active_slug = config.admin_slug
+    is_super = request.user.is_superuser
+
+    url_form = PortalSettingsForm(current_slug=active_slug)
+    password_form = AdminPasswordChangeForm(user=request.user)
 
     if request.method == 'POST':
-        form = PortalSettingsForm(request.POST, current_slug=active_slug)
-        if form.is_valid():
-            old_cookie_path = getattr(request, '_session_cookie_path', f'/{active_slug}/')
-            try:
-                config, old_slug, new_slug = update_admin_portal_slug(
-                    form.cleaned_data['admin_slug'],
-                    user=request.user,
-                    ip_address=_get_client_ip(request),
-                )
-            except ValidationError as exc:
-                form.add_error('admin_slug', exc.messages)
-            else:
-                new_urlconf = get_urlconf_for_slug(new_slug)
-                request.admin_portal_slug = new_slug
-                request.urlconf = new_urlconf
-                set_urlconf(new_urlconf)
+        action = request.POST.get('action', 'update_url')
 
-                # Rotate session key and move cookie Path from /<old_slug>/ to /<new_slug>/
-                request._obsolete_admin_cookie_path = old_cookie_path
-                request._session_cookie_path = f'/{new_slug}/'
+        if action == 'change_password':
+            password_form = AdminPasswordChangeForm(user=request.user, data=request.POST)
+            if password_form.is_valid():
+                updated_user = password_form.save()
+                # Keep current admin logged in while invalidating any older sessions/devices
+                update_session_auth_hash(request, updated_user)
                 request.session.cycle_key()
-
                 messages.success(
                     request,
-                    f"Admin portal URL changed to /{new_slug}/. Old path /{old_slug}/ is now disabled (404)."
+                    "Admin password updated and encrypted successfully. Other active sessions have been signed out."
                 )
                 return redirect('dashboard:portal_settings')
-    else:
-        form = PortalSettingsForm(current_slug=active_slug)
 
-    history = AdminPortalSlugHistory.objects.select_related('changed_by')[:15]
+        elif action == 'update_url':
+            if not is_super:
+                messages.error(request, "Only Super Administrators can change the admin portal URL.")
+                return redirect('dashboard:index')
+
+            url_form = PortalSettingsForm(request.POST, current_slug=active_slug)
+            if url_form.is_valid():
+                old_cookie_path = getattr(request, '_session_cookie_path', f'/{active_slug}/')
+                try:
+                    config, old_slug, new_slug = update_admin_portal_slug(
+                        url_form.cleaned_data['admin_slug'],
+                        user=request.user,
+                        ip_address=_get_client_ip(request),
+                    )
+                except ValidationError as exc:
+                    url_form.add_error('admin_slug', exc.messages)
+                else:
+                    new_urlconf = get_urlconf_for_slug(new_slug)
+                    request.admin_portal_slug = new_slug
+                    request.urlconf = new_urlconf
+                    set_urlconf(new_urlconf)
+
+                    # Rotate session key and move cookie Path from /<old_slug>/ to /<new_slug>/
+                    request._obsolete_admin_cookie_path = old_cookie_path
+                    request._session_cookie_path = f'/{new_slug}/'
+                    request.session.cycle_key()
+
+                    messages.success(
+                        request,
+                        f"Admin portal URL changed to /{new_slug}/. Old path /{old_slug}/ is now disabled (404)."
+                    )
+                    return redirect('dashboard:portal_settings')
+
+    history = AdminPortalSlugHistory.objects.select_related('changed_by')[:15] if is_super else []
     portal_base_url = f"{request.scheme}://{request.get_host()}/{active_slug}/"
 
     return render(request, 'dashboard/portal_settings.html', {
-        'form': form,
+        'form': url_form,
+        'password_form': password_form,
         'config': config,
         'active_slug': active_slug,
         'portal_base_url': portal_base_url,
